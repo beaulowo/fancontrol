@@ -114,6 +114,7 @@ public struct FanControlMenuBarPopover: View {
             HStack {
                 Button("대시보드 열기", systemImage: "gauge.with.dots.needle.33percent", action: openDashboard)
                     .buttonStyle(.glassProminent)
+                    .tint(.indigo)
                     .controlSize(.large)
                 Spacer()
                 Button {
@@ -121,7 +122,8 @@ public struct FanControlMenuBarPopover: View {
                 } label: {
                     Label("종료", systemImage: "power")
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.glassProminent)
+                .tint(.red)
                 .controlSize(.large)
                 .keyboardShortcut("q")
             }
