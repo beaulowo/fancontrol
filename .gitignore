@@ -1,0 +1,8 @@
+.build*
+DerivedData/
+FanControl.xcodeproj/
+*.xcodeproj/xcuserdata/
+.DS_Store
+build/
+.swiftpm/
+*.xcuserstate

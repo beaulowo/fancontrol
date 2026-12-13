@@ -1,0 +1,139 @@
+name: FanControl
+options:
+  bundleIdPrefix: dev.hyd
+  deploymentTarget:
+    macOS: "26.0"
+  xcodeVersion: "16.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
+    DEVELOPMENT_TEAM: P499J5G44N
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "Apple Development"
+    ENABLE_APP_SANDBOX: NO
+    SWIFT_STRICT_CONCURRENCY: complete
+
+targets:
+  FanControlContracts:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/FanControlContracts
+    settings:
+      base:
+        PRODUCT_NAME: FanControlContracts
+
+  FanControlCore:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/FanControlCore
+    dependencies:
+      - target: FanControlContracts
+      - sdk: IOKit.framework
+      - sdk: ServiceManagement.framework
+    settings:
+      base:
+        PRODUCT_NAME: FanControlCore
+
+  FanControlUI:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/FanControlUI
+    dependencies:
+      - target: FanControlContracts
+      - sdk: Charts.framework
+    settings:
+      base:
+        PRODUCT_NAME: FanControlUI
+
+  FanControlHelper:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Sources/FanControlHelper
+    dependencies:
+      - target: FanControlContracts
+      - target: FanControlCore
+      - sdk: IOKit.framework
+    settings:
+      base:
+        PRODUCT_NAME: FanControlHelper
+        PRODUCT_BUNDLE_IDENTIFIER: dev.hyd.fancontrol.helper
+        ENABLE_HARDENED_RUNTIME: YES
+
+  FanControl:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/FanControlApp
+      - path: Resources/Assets.xcassets
+      - path: Resources/dev.hyd.fancontrol.helper.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchDaemons
+    info:
+      path: Resources/Info.plist
+      properties:
+        CFBundleDevelopmentRegion: ko
+        CFBundleDisplayName: FanControl
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "1"
+        LSApplicationCategoryType: public.app-category.utilities
+        LSMinimumSystemVersion: "26.0"
+        NSHumanReadableCopyright: Personal Fork
+        NSPrincipalClass: NSApplication
+    dependencies:
+      - target: FanControlContracts
+      - target: FanControlCore
+      - target: FanControlUI
+      - target: FanControlHelper
+        link: false
+        embed: false
+      - sdk: IOKit.framework
+      - sdk: ServiceManagement.framework
+      - sdk: Charts.framework
+    postCompileScripts:
+      - name: Embed FanControlHelper
+        script: |
+          set -euo pipefail
+          mkdir -p "${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}"
+          cp -f "${BUILT_PRODUCTS_DIR}/FanControlHelper" "${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/FanControlHelper"
+          chmod 755 "${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/FanControlHelper"
+          /usr/bin/codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY}" --options runtime --timestamp=none "${TARGET_BUILD_DIR}/${EXECUTABLE_FOLDER_PATH}/FanControlHelper"
+        inputFiles:
+          - $(BUILT_PRODUCTS_DIR)/FanControlHelper
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(EXECUTABLE_FOLDER_PATH)/FanControlHelper
+    settings:
+      base:
+        PRODUCT_NAME: FanControl
+        PRODUCT_BUNDLE_IDENTIFIER: dev.hyd.fancontrol
+        ENABLE_HARDENED_RUNTIME: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+
+  FanControlCoreTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/FanControlCoreTests
+    dependencies:
+      - target: FanControlContracts
+      - target: FanControlCore
+      - sdk: IOKit.framework
+      - sdk: ServiceManagement.framework
+
+schemes:
+  FanControl:
+    build:
+      targets:
+        FanControlHelper: all
+        FanControl: all
+        FanControlCoreTests: [test]
+    test:
+      targets:
+        - FanControlCoreTests
