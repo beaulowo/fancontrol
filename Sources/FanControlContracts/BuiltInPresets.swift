@@ -21,7 +21,7 @@ public enum BuiltInPresets {
             FanPreset(
                 id: silentID,
                 name: "조용함",
-                symbolName: "thermometer.low",
+                symbolName: "leaf",
                 isBuiltIn: true,
                 syncAllFans: true,
                 defaultMode: .sensorCurve(
@@ -65,7 +65,7 @@ public enum BuiltInPresets {
             FanPreset(
                 id: performanceID,
                 name: "성능",
-                symbolName: "thermometer.high",
+                symbolName: "gauge.with.dots.needle.100percent",
                 isBuiltIn: true,
                 syncAllFans: true,
                 defaultMode: .sensorCurve(
@@ -87,7 +87,7 @@ public enum BuiltInPresets {
             FanPreset(
                 id: maxCoolingID,
                 name: "최대 냉각",
-                symbolName: "bolt.fill",
+                symbolName: "snowflake",
                 isBuiltIn: true,
                 syncAllFans: true,
                 defaultMode: .constant(rpm: 7826)
