@@ -40,6 +40,7 @@ struct SettingsView: View {
                 Toggle(isOn: safetyBinding(\.emergencyOverrideEnabled)) {
                     Text("비상 냉각")
                     Text("임계 온도에 도달하면 설정과 관계없이 모든 팬을 최대 속도로 돌립니다.")
+                        .font(.callout)
                 }
 
                 Group {
@@ -49,11 +50,7 @@ struct SettingsView: View {
                         step: 1,
                         commit: { value in viewModel.updateSafety { $0.emergencyThresholdC = value } }
                     ) { value in
-                        HStack {
-                            Text("임계 온도")
-                            Spacer()
-                            Text(unit.format(value)).monospacedDigit().fontWeight(.medium)
-                        }
+                        SliderHeader(title: "임계 온도", value: unit.format(value))
                     }
 
                     CommittingSlider(
@@ -62,14 +59,11 @@ struct SettingsView: View {
                         step: 1,
                         commit: { value in viewModel.updateSafety { $0.emergencyRecoveryDeltaC = value } }
                     ) { value in
-                        HStack {
-                            Text("복귀 온도 차")
-                            Spacer()
-                            Text("\(unit.format(safety.emergencyThresholdC - value)) 이하에서 복귀")
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                            Text(delta(value, unit: unit)).monospacedDigit().fontWeight(.medium)
-                        }
+                        SliderHeader(
+                            title: "복귀 온도 차",
+                            value: delta(value, unit: unit),
+                            hint: "\(unit.format(safety.emergencyThresholdC - value)) 이하로 내려가면 원래 설정으로 복귀"
+                        )
                     }
                 }
                 .disabled(!safety.emergencyOverrideEnabled)
@@ -154,6 +148,29 @@ struct SettingsView: View {
             get: { viewModel.configuration.safety[keyPath: keyPath] },
             set: { value in viewModel.updateSafety { $0[keyPath: keyPath] = value } }
         )
+    }
+}
+
+/// 슬라이더 머리글: 제목과 값은 한 줄 양 끝에, 보조 설명은 그 아래 줄에 둔다.
+private struct SliderHeader: View {
+    let title: String
+    let value: String
+    var hint: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title)
+                Spacer(minLength: 12)
+                Text(value).monospacedDigit().fontWeight(.medium)
+            }
+            if let hint {
+                Text(hint)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+        }
     }
 }
 

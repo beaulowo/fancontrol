@@ -32,11 +32,20 @@ struct TimelineCard: View {
         let rpmPoints = rpmPoints(samples)
         let fanNames = viewModel.fans.map(\.name)
         let readout = selectedSample(in: samples) ?? samples.last
+        let domain = xDomain
+        let isFilling = domain.upperBound.timeIntervalSince(domain.lowerBound) < window.seconds - 1
 
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center) {
+            HStack(alignment: .center, spacing: 12) {
                 Text("실시간 추이").font(.title3.weight(.semibold))
                 Spacer()
+                if isFilling {
+                    // 실행 직후에는 쌓인 기록만큼만 보여 준다.
+                    Text("최근 \(Self.durationText(domain.upperBound.timeIntervalSince(domain.lowerBound))) 기록")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
                 Picker("기간", selection: $window) {
                     ForEach(TimeWindow.allCases) { Text($0.title).tag($0) }
                 }
@@ -72,8 +81,11 @@ struct TimelineCard: View {
                 .chartYScale(domain: .automatic(includesZero: false))
                 .chartYAxisLabel(unit.symbol)
                 .chartYAxis { alignedYAxis }
-                .chartXScale(domain: xDomain)
-                .chartXAxis(.hidden)
+                .chartXScale(domain: domain)
+                .chartXAxis {
+                    // 아래 RPM 차트와 같은 시각에 세로 격자를 그려 두 차트의 시간축을 맞춘다.
+                    AxisMarks(values: xTicks) { AxisGridLine() }
+                }
                 .chartLegend(.hidden)
                 .frame(height: 150)
                 .chartOverlay { proxy in scrubOverlay(proxy) }
@@ -110,11 +122,11 @@ struct TimelineCard: View {
                 )
                 .chartYAxisLabel("RPM")
                 .chartYAxis { alignedYAxis }
-                .chartXScale(domain: xDomain)
+                .chartXScale(domain: domain)
                 .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: 6)) {
+                    AxisMarks(preset: .aligned, values: xTicks) {
                         AxisGridLine()
-                        AxisValueLabel(format: .dateTime.hour().minute())
+                        AxisValueLabel(format: tickFormat)
                     }
                 }
                 .chartLegend(.hidden)
@@ -126,25 +138,56 @@ struct TimelineCard: View {
         .card()
     }
 
-    /// 두 차트의 플롯 폭을 맞춰 시간축이 정확히 겹치도록 축 라벨 폭을 고정한다.
+    /// 두 차트의 플롯 폭을 맞춰 시간축이 정확히 겹치도록 축 라벨 폭을 고정하고, 숫자는 오른쪽 끝을 맞춘다.
     private var alignedYAxis: some AxisContent {
         AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { value in
             AxisGridLine()
-            AxisValueLabel {
+            AxisValueLabel(anchor: .leading) {
                 if let v = value.as(Double.self) {
                     Text(String(format: "%.0f", v))
                         .monospacedDigit()
-                        .frame(width: 40, alignment: .leading)
+                        .frame(width: Self.yAxisLabelWidth, alignment: .trailing)
                 }
             }
         }
     }
 
+    private static let yAxisLabelWidth: CGFloat = 40
+
     // MARK: 데이터
 
+    /// 기록이 기간보다 짧으면 쌓인 만큼만 보여 준다. 빈 5분 축의 오른쪽 끝에 선이 몰리지 않게 하기 위함.
     private var xDomain: ClosedRange<Date> {
         let end = viewModel.history.last?.timestamp ?? Date()
-        return end.addingTimeInterval(-window.seconds)...end
+        let first = viewModel.history.first?.timestamp ?? end
+        let span = min(window.seconds, max(5, end.timeIntervalSince(first)))
+        return end.addingTimeInterval(-span)...end
+    }
+
+    /// 기간 길이에 맞춘 눈금 간격. 같은 분 라벨이 반복되지 않도록 1분 미만 간격은 초까지 표시한다.
+    private var tickStep: (component: Calendar.Component, count: Int) {
+        let span = xDomain.upperBound.timeIntervalSince(xDomain.lowerBound)
+        switch span {
+        case ..<20: return (.second, 5)
+        case ..<45: return (.second, 10)
+        case ..<150: return (.second, 30)
+        case ..<420: return (.minute, 1)
+        default: return (.minute, 3)
+        }
+    }
+
+    private var xTicks: AxisMarkValues {
+        let step = tickStep
+        return .stride(by: step.component, count: step.count)
+    }
+
+    private var tickFormat: Date.FormatStyle {
+        tickStep.component == .second ? .dateTime.hour().minute().second() : .dateTime.hour().minute()
+    }
+
+    private static func durationText(_ seconds: TimeInterval) -> String {
+        let s = Int(seconds.rounded())
+        return s < 60 ? "\(s)초" : "\(s / 60)분 \(s % 60)초"
     }
 
     private var windowedSamples: [TelemetrySample] {
@@ -230,22 +273,46 @@ private struct ReadoutRow: View {
     let isScrubbing: Bool
 
     var body: some View {
-        HStack(spacing: 18) {
-            LegendValue(color: .orange, title: "CPU 최대", value: viewModel.formatTemperature(sample?.cpuMaxTempC))
-            LegendValue(color: .purple, title: "GPU 최대", value: viewModel.formatTemperature(sample?.gpuMaxTempC))
-            ForEach(Array(viewModel.fans.enumerated()), id: \.element.id) { index, fan in
-                LegendValue(
-                    color: [Color.blue, .teal, .indigo, .cyan][index % 4],
-                    title: fan.name,
-                    value: "\(Format.rpm(sample?.fanRPMs[fan.id])) RPM"
-                )
+        // 한 줄에 다 들어가지 않으면 온도와 팬 속도를 두 줄로 나눈다. 시각 표시는 항상 첫 줄 오른쪽 끝.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 18) {
+                temperatures
+                fans
+                Spacer(minLength: 12)
+                timeLabel
             }
-            Spacer(minLength: 0)
-            Text(isScrubbing ? (sample?.timestamp.formatted(date: .omitted, time: .standard) ?? "") : "현재")
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 18) {
+                    temperatures
+                    Spacer(minLength: 12)
+                    timeLabel
+                }
+                HStack(spacing: 18) { fans }
+            }
         }
         .font(.callout)
+    }
+
+    @ViewBuilder
+    private var temperatures: some View {
+        LegendValue(color: .orange, title: "CPU 최대", value: viewModel.formatTemperature(sample?.cpuMaxTempC))
+        LegendValue(color: .purple, title: "GPU 최대", value: viewModel.formatTemperature(sample?.gpuMaxTempC))
+    }
+
+    private var fans: some View {
+        ForEach(Array(viewModel.fans.enumerated()), id: \.element.id) { index, fan in
+            LegendValue(
+                color: [Color.blue, .teal, .indigo, .cyan][index % 4],
+                title: fan.name,
+                value: "\(Format.rpm(sample?.fanRPMs[fan.id])) RPM"
+            )
+        }
+    }
+
+    private var timeLabel: some View {
+        Text(isScrubbing ? (sample?.timestamp.formatted(date: .omitted, time: .standard) ?? "") : "현재")
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
     }
 }
 
@@ -260,6 +327,8 @@ private struct LegendValue: View {
             Text(title).foregroundStyle(.secondary)
             Text(value).monospacedDigit().fontWeight(.medium)
         }
+        .lineLimit(1)
+        .fixedSize()
         .accessibilityElement(children: .combine)
     }
 }

@@ -36,6 +36,12 @@ public struct FanControlDashboardView: View {
         self.viewModel = viewModel
     }
 
+    /// 특정 화면에서 시작한다. 미리보기와 화면 검증용.
+    init(viewModel: FanControlViewModel, initialSection: DashboardSection) {
+        self.viewModel = viewModel
+        _section = State(initialValue: initialSection)
+    }
+
     public var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             List(selection: $section) {
@@ -90,11 +96,12 @@ private struct SidebarStatus: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(live ? "팬 제어 가능" : "읽기 전용")
                     .font(.callout.weight(.medium))
-                Text(viewModel.snapshot.machineModel)
+                // 괄호 앞에서 줄을 나눠 "MacBook Pro / (Apple M5 Pro)"처럼 의미 단위로 끊는다.
+                Text(viewModel.snapshot.machineModel.replacingOccurrences(of: " (", with: "\n("))
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }

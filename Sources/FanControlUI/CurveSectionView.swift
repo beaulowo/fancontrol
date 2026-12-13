@@ -12,12 +12,10 @@ struct CurveSectionView: View {
 
         ScrollView {
             VStack(alignment: .leading, spacing: Metrics.sectionSpacing) {
-                HStack(spacing: 16) {
-                    Toggle("모든 팬 동기화", isOn: Binding(
-                        get: { sync },
-                        set: { viewModel.setSyncAllFans($0) }
-                    ))
-                    .toggleStyle(.switch)
+                HStack(alignment: .center, spacing: 16) {
+                    CurvePresetMenu(viewModel: viewModel)
+
+                    Spacer(minLength: 12)
 
                     if !sync, fans.count > 1 {
                         Picker("팬", selection: $selectedFanID) {
@@ -27,11 +25,15 @@ struct CurveSectionView: View {
                         .labelsHidden()
                         .fixedSize()
                     }
-                    Spacer()
-                    if let preset = viewModel.activePreset {
-                        StatusPill(symbol: preset.symbolName, title: preset.name, detail: "프리셋")
-                    }
+
+                    Toggle("모든 팬 동기화", isOn: Binding(
+                        get: { sync },
+                        set: { viewModel.setSyncAllFans($0) }
+                    ))
+                    .toggleStyle(.switch)
+                    .fixedSize()
                 }
+                .frame(minHeight: 34)
 
                 if let fan {
                     let mode = viewModel.presetMode(forFan: fan.id)
@@ -67,6 +69,28 @@ struct CurveSectionView: View {
 
     private func fanLabel(_ fan: FanSnapshot) -> String {
         fan.name.isEmpty ? "팬 \(fan.id + 1)" : fan.name
+    }
+}
+
+/// 커브 화면에서 바로 프리셋을 바꿔 보며 커브를 살펴볼 수 있게 한다.
+private struct CurvePresetMenu: View {
+    let viewModel: FanControlViewModel
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("프리셋").foregroundStyle(.secondary)
+            Picker("프리셋", selection: Binding(
+                get: { viewModel.activePresetID },
+                set: { viewModel.selectPreset($0) }
+            )) {
+                ForEach(viewModel.presets) { preset in
+                    Label(preset.name, systemImage: preset.symbolName).tag(preset.id)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .fixedSize()
+        }
     }
 }
 
@@ -191,67 +215,91 @@ private struct CurveEditor: View {
 
     // MARK: 조정
 
+    /// 왼쪽 이름 열은 고정 폭, 오른쪽 끝에는 각 줄의 값이나 스위치가 같은 선에 놓인다.
     private func tuning(unit: TemperatureUnit) -> some View {
-        Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 18) {
-            GridRow {
-                Text("연결 센서")
-                Picker("연결 센서", selection: Binding(
-                    get: { draft.sensorID },
-                    set: { draft.sensorID = $0; commit(draft) }
-                )) {
-                    if viewModel.sensor(draft.sensorID) == nil {
-                        Text("알 수 없는 센서").tag(draft.sensorID)
-                    }
-                    ForEach(SensorCategory.allCases) { category in
-                        let items = viewModel.temperatureSensors.filter { $0.category == category }
-                        if !items.isEmpty {
-                            Section(category.localizedTitle) {
-                                ForEach(items) { Text($0.displayName).tag($0.id) }
+        Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 20) {
+            GridRow(alignment: .center) {
+                tuningLabel("연결 센서")
+                HStack(spacing: 12) {
+                    Picker("연결 센서", selection: Binding(
+                        get: { draft.sensorID },
+                        set: { draft.sensorID = $0; commit(draft) }
+                    )) {
+                        if viewModel.sensor(draft.sensorID) == nil {
+                            Text("알 수 없는 센서").tag(draft.sensorID)
+                        }
+                        ForEach(SensorCategory.allCases) { category in
+                            let items = viewModel.temperatureSensors.filter { $0.category == category }
+                            if !items.isEmpty {
+                                Section(category.localizedTitle) {
+                                    ForEach(items) { Text($0.displayName).tag($0.id) }
+                                }
                             }
                         }
                     }
+                    .labelsHidden()
+                    .fixedSize()
+                    Spacer(minLength: 12)
+                    Text(viewModel.formatTemperature(viewModel.sensor(draft.sensorID)?.value))
+                        .monospacedDigit()
+                        .fontWeight(.medium)
+                        .accessibilityLabel("현재 온도")
                 }
-                .labelsHidden()
-                .frame(maxWidth: 320, alignment: .leading)
             }
             GridRow(alignment: .firstTextBaseline) {
-                Text("히스테리시스")
+                tuningLabel("히스테리시스")
                 CommittingSlider(
                     value: draft.hysteresisC,
                     range: 0.5...10.0,
                     step: 0.5,
                     commit: { draft.hysteresisC = $0; commit(draft) }
                 ) { value in
-                    HStack {
-                        Text("온도가 이만큼 내려가야 속도를 낮춥니다").foregroundStyle(.secondary)
-                        Spacer()
-                        Text(deltaString(value, unit: unit)).monospacedDigit().fontWeight(.medium)
-                    }
+                    sliderHeader(hint: "온도가 이만큼 내려가야 속도를 낮춥니다", value: deltaString(value, unit: unit))
                 }
             }
             GridRow(alignment: .firstTextBaseline) {
-                Text("반응 속도 제한")
+                tuningLabel("반응 속도 제한")
                 CommittingSlider(
                     value: Double(draft.maxRampRPMPerSecond),
                     range: 100...3000,
                     step: 50,
                     commit: { draft.maxRampRPMPerSecond = Int($0); commit(draft) }
                 ) { value in
-                    HStack {
-                        Text("값이 낮을수록 속도가 부드럽게 바뀝니다").foregroundStyle(.secondary)
-                        Spacer()
-                        Text("\(Format.rpm(value)) RPM/초").monospacedDigit().fontWeight(.medium)
-                    }
+                    sliderHeader(hint: "값이 낮을수록 속도가 부드럽게 바뀝니다", value: "\(Format.rpm(value)) RPM/초")
                 }
             }
-            GridRow {
-                Text("저온 정지")
-                Toggle("첫 지점 미만에서 0 RPM 정지 허용", isOn: Binding(
-                    get: { draft.allowZeroRPMBelowFirstPoint },
-                    set: { draft.allowZeroRPMBelowFirstPoint = $0; commit(draft) }
-                ))
-                .toggleStyle(.switch)
+            GridRow(alignment: .center) {
+                tuningLabel("저온 정지")
+                HStack(spacing: 12) {
+                    Text("첫 지점 미만에서 0 RPM 정지 허용")
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 12)
+                    Toggle("저온 정지", isOn: Binding(
+                        get: { draft.allowZeroRPMBelowFirstPoint },
+                        set: { draft.allowZeroRPMBelowFirstPoint = $0; commit(draft) }
+                    ))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .accessibilityHint("첫 지점 미만에서 0 RPM 정지 허용")
+                }
             }
+        }
+    }
+
+    private func tuningLabel(_ title: String) -> some View {
+        Text(title)
+            .fontWeight(.medium)
+            .frame(width: 112, alignment: .leading)
+    }
+
+    private func sliderHeader(hint: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(hint)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 12)
+            Text(value).monospacedDigit().fontWeight(.medium)
         }
     }
 
@@ -338,9 +386,9 @@ private struct CurveCanvas: View {
 
     @FocusState private var focused: Bool
 
-    static let tempRange: ClosedRange<Double> = 30...105
+    static let tempRange: ClosedRange<Double> = 30...100
     static let minGapC: Double = 1.0
-    private let inset = EdgeInsets(top: 12, leading: 58, bottom: 30, trailing: 18)
+    private let inset = EdgeInsets(top: 12, leading: 56, bottom: 30, trailing: 12)
 
     private var rpmFloor: Double { curve.allowZeroRPMBelowFirstPoint ? 0 : minRPM }
     private var rpmCeiling: Double { max(maxRPM, rpmFloor + 100) }
@@ -427,30 +475,35 @@ private struct CurveCanvas: View {
         let gridColor = Color.primary.opacity(0.08)
         let labelStyle = Color.secondary
 
-        for t in stride(from: 30.0, through: 100.0, by: 10.0) {
+        let lo = Self.tempRange.lowerBound, hi = Self.tempRange.upperBound
+        for t in stride(from: lo, through: hi, by: 10.0) {
             let x = position(temp: t, rpm: rpmFloor, plot: plot).x
             var p = Path()
             p.move(to: CGPoint(x: x, y: plot.minY))
             p.addLine(to: CGPoint(x: x, y: plot.maxY))
             context.stroke(p, with: .color(gridColor), lineWidth: 1)
             let label = String(format: "%.0f°", unit.convert(t))
+            // 양 끝 라벨은 플롯 안쪽으로 붙여 Y축 라벨과 겹치거나 오른쪽 밖으로 넘치지 않게 한다.
+            let anchor: UnitPoint = t == lo ? .topLeading : (t == hi ? .topTrailing : .top)
             context.draw(
                 Text(label).font(.callout).monospacedDigit().foregroundStyle(labelStyle),
                 at: CGPoint(x: x, y: plot.maxY + 8),
-                anchor: .top
+                anchor: anchor
             )
         }
 
         for rpm in rpmTicks {
-            let y = position(temp: Self.tempRange.lowerBound, rpm: rpm, plot: plot).y
+            let y = position(temp: lo, rpm: rpm, plot: plot).y
             var p = Path()
             p.move(to: CGPoint(x: plot.minX, y: y))
             p.addLine(to: CGPoint(x: plot.maxX, y: y))
             context.stroke(p, with: .color(gridColor), lineWidth: 1)
+            // 하한 라벨은 선 위쪽에 올려 아래 온도 라벨과 떨어뜨린다.
+            let anchor: UnitPoint = rpm == rpmFloor ? .bottomTrailing : .trailing
             context.draw(
                 Text(Format.rpm(rpm)).font(.callout).monospacedDigit().foregroundStyle(labelStyle),
-                at: CGPoint(x: plot.minX - 8, y: y),
-                anchor: .trailing
+                at: CGPoint(x: plot.minX - 10, y: rpm == rpmFloor ? y + 2 : y),
+                anchor: anchor
             )
         }
 

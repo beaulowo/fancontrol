@@ -140,17 +140,19 @@ private struct PresetRow: View {
         let active = preset.id == viewModel.activePresetID
 
         HStack(spacing: 12) {
-            if preset.isBuiltIn {
-                Image(systemName: preset.symbolName)
-                    .frame(width: 28, height: 28)
-                    .foregroundStyle(.secondary)
-            } else {
-                SymbolPicker(selection: preset.symbolName) { symbol in
-                    var p = preset
-                    p.symbolName = symbol
-                    viewModel.savePreset(p)
+            Group {
+                if preset.isBuiltIn {
+                    Image(systemName: preset.symbolName)
+                        .foregroundStyle(.secondary)
+                } else {
+                    SymbolPicker(selection: preset.symbolName) { symbol in
+                        var p = preset
+                        p.symbolName = symbol
+                        viewModel.savePreset(p)
+                    }
                 }
             }
+            .frame(width: 28, height: 28)
 
             if preset.isBuiltIn {
                 Text(preset.name)
@@ -161,23 +163,28 @@ private struct PresetRow: View {
                     .padding(.vertical, 2)
                     .background(.quaternary, in: Capsule())
             } else {
-                TextField("프리셋 이름", text: $name)
+                // Form 안에서 제목 열이 따로 생기지 않도록 라벨을 숨긴다.
+                TextField("프리셋 이름", text: $name, prompt: Text("프리셋 이름"))
+                    .labelsHidden()
                     .textFieldStyle(.plain)
                     .focused($nameFocused)
                     .onSubmit(commitName)
                     .onChange(of: nameFocused) { _, focused in if !focused { commitName() } }
-                    .frame(maxWidth: 240)
+                    .frame(maxWidth: 240, alignment: .leading)
             }
 
-            Spacer()
+            Spacer(minLength: 12)
 
-            if active {
-                Label("사용 중", systemImage: "checkmark")
-                    .foregroundStyle(Color.accentColor)
-                    .fontWeight(.medium)
-            } else {
-                Button("적용") { viewModel.selectPreset(preset.id) }
+            Group {
+                if active {
+                    Label("사용 중", systemImage: "checkmark")
+                        .foregroundStyle(Color.accentColor)
+                        .fontWeight(.medium)
+                } else {
+                    Button("적용") { viewModel.selectPreset(preset.id) }
+                }
             }
+            .frame(minWidth: 72, alignment: .trailing)
 
             Menu {
                 Button("복제", systemImage: "doc.on.doc") { viewModel.duplicatePreset(preset.id) }
@@ -191,6 +198,7 @@ private struct PresetRow: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .frame(width: 28)
             .accessibilityLabel("\(preset.name) 추가 동작")
         }
         .onAppear { name = preset.name }
@@ -232,7 +240,6 @@ private struct SymbolPicker: View {
             }
         } label: {
             Image(systemName: selection)
-                .frame(width: 28, height: 28)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -266,14 +273,11 @@ private struct AppRuleRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Toggle(rule.appName, isOn: Binding(
-                get: { rule.isEnabled },
-                set: { value in update { $0.isEnabled = value } }
-            ))
-            .toggleStyle(.switch)
-            .help(rule.bundleIdentifier)
+            Text(rule.appName)
+                .foregroundStyle(rule.isEnabled ? .primary : .secondary)
+                .help(rule.bundleIdentifier)
 
-            Spacer()
+            Spacer(minLength: 12)
 
             Picker("프리셋", selection: Binding(
                 get: { rule.presetID },
@@ -288,6 +292,14 @@ private struct AppRuleRow: View {
             }
             .labelsHidden()
             .fixedSize()
+            .disabled(!rule.isEnabled)
+
+            Toggle("\(rule.appName) 규칙 사용", isOn: Binding(
+                get: { rule.isEnabled },
+                set: { value in update { $0.isEnabled = value } }
+            ))
+            .toggleStyle(.switch)
+            .labelsHidden()
 
             Button {
                 viewModel.updateAutomation { $0.appRules.removeAll { $0.id == rule.id } }
@@ -295,6 +307,7 @@ private struct AppRuleRow: View {
                 Image(systemName: "trash")
             }
             .buttonStyle(.borderless)
+            .frame(width: 28)
             .help("규칙 삭제")
             .accessibilityLabel("\(rule.appName) 규칙 삭제")
         }

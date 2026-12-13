@@ -35,9 +35,11 @@ struct SensorsView: View {
         let showRaw = viewModel.preferences.showRawSensorKeys
 
         VStack(alignment: .leading, spacing: 0) {
+            // 표의 inset 스타일 바깥 여백과 같은 값으로 맞춰 첫 알약과 표의 왼쪽 끝을 일치시킨다.
             FilterPills(selection: $filter)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
+                .padding(.horizontal, Self.tableInset)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
 
             Table(rows) {
                 TableColumn("") { sensor in
@@ -70,34 +72,34 @@ struct SensorsView: View {
                         }
                     }
                 }
-                .width(min: 180, ideal: 240)
+                .width(min: 160, ideal: 220)
 
-                TableColumn("현재") { sensor in
-                    HStack(spacing: 8) {
-                        Text(viewModel.formatValue(sensor))
-                            .monospacedDigit()
-                            .fontWeight(.semibold)
-                        if sensor.kind == .temperature {
-                            ThermalBadge(celsius: sensor.value)
-                                .fixedSize()
-                        }
+                TableColumn("상태") { sensor in
+                    if sensor.kind == .temperature {
+                        ThermalBadge(celsius: sensor.value)
+                            .fixedSize()
                     }
                 }
-                .width(min: 180, ideal: 200)
+                .width(76)
+
+                // 숫자 열은 오른쪽 끝을 맞춰 자릿수가 세로로 줄지어 보이게 한다.
+                TableColumn("현재") { sensor in
+                    numeric(viewModel.formatValue(sensor), emphasized: true)
+                }
+                .width(min: 64, ideal: 76)
+                .alignment(.trailing)
 
                 TableColumn("최소") { sensor in
-                    Text(viewModel.formatValue(sensor, sensor.minSessionValue))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                    numeric(viewModel.formatValue(sensor, sensor.minSessionValue))
                 }
-                .width(min: 70, ideal: 80)
+                .width(min: 64, ideal: 76)
+                .alignment(.trailing)
 
                 TableColumn("최대") { sensor in
-                    Text(viewModel.formatValue(sensor, sensor.maxSessionValue))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                    numeric(viewModel.formatValue(sensor, sensor.maxSessionValue))
                 }
-                .width(min: 70, ideal: 80)
+                .width(min: 64, ideal: 76)
+                .alignment(.trailing)
 
                 TableColumn("추이") { sensor in
                     Sparkline(
@@ -105,8 +107,9 @@ struct SensorsView: View {
                         tint: sensor.kind == .power ? .yellow : ThermalLevel(celsius: sensor.value).color
                     )
                     .frame(height: 26)
+                    .padding(.leading, 12)
                 }
-                .width(min: 110, ideal: 160)
+                .width(min: 100, ideal: 150)
             }
             .tableStyle(.inset)
             .alternatingRowBackgrounds(.disabled)
@@ -128,6 +131,16 @@ struct SensorsView: View {
                 .toggleStyle(.button)
             }
         }
+    }
+
+    private static let tableInset: CGFloat = 16
+
+    private func numeric(_ text: String, emphasized: Bool = false) -> some View {
+        Text(text)
+            .monospacedDigit()
+            .fontWeight(emphasized ? .semibold : .regular)
+            .foregroundStyle(emphasized ? Color.primary : Color.secondary)
+            .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     private var filteredSensors: [SensorReading] {
@@ -158,7 +171,7 @@ private struct FilterPills: View {
                         } label: {
                             Text(item.title)
                                 .fontWeight(selected ? .semibold : .regular)
-                                .foregroundStyle(selected ? Color.white : Color.primary)
+                                .modifier(PillForeground(selected: selected))
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 6)
                                 .contentShape(Capsule())

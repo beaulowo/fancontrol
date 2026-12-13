@@ -11,15 +11,8 @@ struct OverviewView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Metrics.sectionSpacing) {
                 banners
-                PresetSwitcher(viewModel: viewModel)
-                SystemContextRow(viewModel: viewModel)
-
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 330), spacing: 16)], spacing: 16) {
-                    ForEach(viewModel.fans) { fan in
-                        FanCard(viewModel: viewModel, fan: fan, showCurves: showCurves)
-                    }
-                }
-
+                OverviewHeader(viewModel: viewModel)
+                FanGrid(viewModel: viewModel, showCurves: showCurves)
                 TimelineCard(viewModel: viewModel)
                 PinnedStrip(viewModel: viewModel)
             }
@@ -124,6 +117,7 @@ struct HelperBanner: View {
                 title: "읽기 전용 미리보기 모드",
                 message: "시스템 설정의 로그인 항목에서 FanControl을 허용하면 팬을 직접 제어할 수 있습니다."
             ) {
+                Button("상태 확인") { Task { await viewModel.refreshHelperStatus() } }
                 Button("시스템 설정 열기") { viewModel.openLoginItemsSettings() }
                     .buttonStyle(.glassProminent)
             }
@@ -164,24 +158,35 @@ struct PresetSwitcher: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let viewModel: FanControlViewModel
-    var compact: Bool = false
+    /// false이면 스크롤 없이 원래 폭을 그대로 쓴다(한 줄 머리글 배치 판정용).
+    var scrolls: Bool = true
     @Namespace private var glassNamespace
 
+    static let pillHeight: CGFloat = 34
+
     var body: some View {
-        ScrollView(.horizontal) {
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    ForEach(viewModel.presets) { preset in
-                        pill(preset)
-                    }
-                }
-                .padding(.vertical, 2)
-                .padding(.horizontal, 1)
+        Group {
+            if scrolls {
+                ScrollView(.horizontal) { pills }
+                    .scrollIndicators(.never)
+            } else {
+                pills.fixedSize()
             }
         }
-        .scrollIndicators(.never)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("프리셋")
+    }
+
+    private var pills: some View {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                ForEach(viewModel.presets) { preset in
+                    pill(preset)
+                }
+            }
+            .padding(.vertical, 2)
+            .padding(.horizontal, 1)
+        }
     }
 
     private func pill(_ preset: FanPreset) -> some View {
@@ -194,15 +199,35 @@ struct PresetSwitcher: View {
             Label(preset.name, systemImage: preset.symbolName)
                 .labelStyle(.titleAndIcon)
                 .font(.body.weight(selected ? .semibold : .regular))
-                .foregroundStyle(selected ? Color.white : Color.primary)
+                .modifier(PillForeground(selected: selected))
+                .lineLimit(1)
                 .padding(.horizontal, 14)
-                .padding(.vertical, 8)
+                .frame(height: Self.pillHeight)
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .modifier(SelectablePillSurface(selected: selected, reduceTransparency: reduceTransparency))
         .glassEffectID(preset.id, in: glassNamespace)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// 프리셋 선택과 시스템 상태를 한 줄로 묶는다. 폭이 모자라면 두 줄로 나누되 양 끝 정렬은 유지한다.
+struct OverviewHeader: View {
+    let viewModel: FanControlViewModel
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) {
+                PresetSwitcher(viewModel: viewModel, scrolls: false)
+                Spacer(minLength: 0)
+                SystemContextRow(viewModel: viewModel)
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                PresetSwitcher(viewModel: viewModel)
+                SystemContextRow(viewModel: viewModel)
+            }
+        }
     }
 }
 
@@ -213,20 +238,52 @@ struct SystemContextRow: View {
         let snapshot = viewModel.snapshot
         HStack(spacing: 8) {
             if let reason = snapshot.activeAutomationReason {
-                StatusPill(symbol: "app.badge", title: reason, detail: "자동 전환", tint: .accentColor)
+                StatusPill(symbol: "app.badge", title: reason, detail: "자동 전환", tint: .accentColor, height: PresetSwitcher.pillHeight)
             }
             StatusPill(
                 symbol: snapshot.isLowPowerMode ? "battery.25percent" : snapshot.powerSource.symbolName,
                 title: snapshot.isLowPowerMode ? PowerSourceState.lowPowerMode.localizedTitle : snapshot.powerSource.localizedTitle,
-                tint: snapshot.powerSource == .acPower ? .green : .yellow
+                tint: snapshot.powerSource == .acPower ? .green : .yellow,
+                height: PresetSwitcher.pillHeight
             )
             StatusPill(
                 symbol: snapshot.thermalPressure.symbol,
                 title: snapshot.thermalPressure.localizedTitle,
                 detail: "열 부하",
-                tint: snapshot.thermalPressure.tint
+                tint: snapshot.thermalPressure.tint,
+                height: PresetSwitcher.pillHeight
             )
-            Spacer(minLength: 0)
+        }
+        .fixedSize()
+        .padding(.vertical, 2)
+    }
+}
+
+// MARK: - 팬 격자
+
+/// 팬이 2개 이상이면 2열, 같은 줄의 카드는 높이를 맞춘다.
+struct FanGrid: View {
+    let viewModel: FanControlViewModel
+    let showCurves: () -> Void
+
+    var body: some View {
+        let fans = viewModel.fans
+        let columns = fans.count >= 2 ? 2 : 1
+        // 한 카드라도 고정 속도면 슬라이더 줄 높이를 모든 카드에 확보해 구분선 위치를 맞춘다.
+        let reservesSlider = fans.contains { if case .constant = $0.appliedMode { return true } else { return false } }
+        let rows = stride(from: 0, to: fans.count, by: columns).map { Array(fans[$0..<min($0 + columns, fans.count)]) }
+
+        Grid(horizontalSpacing: 16, verticalSpacing: 16) {
+            ForEach(rows, id: \.first?.id) { row in
+                GridRow {
+                    ForEach(row) { fan in
+                        FanCard(viewModel: viewModel, fan: fan, reservesSliderRow: reservesSlider, showCurves: showCurves)
+                    }
+                    if row.count < columns {
+                        Color.clear.gridCellUnsizedAxes([.vertical])
+                    }
+                }
+            }
         }
     }
 }
@@ -236,86 +293,114 @@ struct SystemContextRow: View {
 struct FanCard: View {
     let viewModel: FanControlViewModel
     let fan: FanSnapshot
+    var reservesSliderRow: Bool = false
     let showCurves: () -> Void
 
     var body: some View {
         let kind = ModeKind(fan.appliedMode)
         let tint: Color = fan.isOverriddenByEmergency ? .red : .accentColor
 
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                SpinningFan(rpm: fan.actualRPM, maxRPM: fan.maxRPM, size: 26, tint: tint)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(fan.name).font(.headline)
-                    Text(modeSummary).foregroundStyle(.secondary).lineLimit(1)
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .center, spacing: 12) {
+                    SpinningFan(rpm: fan.actualRPM, maxRPM: fan.maxRPM, size: 26, tint: tint)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(fan.name).font(.headline)
+                        Text(modeSummary).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    if fan.isOverriddenByEmergency {
+                        StatusPill(symbol: "exclamationmark.triangle", title: "비상 냉각", tint: .red)
+                    }
                 }
-                Spacer()
-                if fan.isOverriddenByEmergency {
-                    StatusPill(symbol: "exclamationmark.triangle", title: "비상 냉각", tint: .red)
+
+                HStack(alignment: .lastTextBaseline) {
+                    HStack(alignment: .lastTextBaseline, spacing: 5) {
+                        Text(Format.rpm(fan.actualRPM))
+                            .font(.system(size: 34, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .contentTransition(.numericText(value: fan.actualRPM))
+                        Text("RPM").foregroundStyle(.secondary)
+                        if fan.actualRPM <= 0 {
+                            Text("정지")
+                                .font(.callout.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(.quaternary, in: Capsule())
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("목표").foregroundStyle(.secondary)
+                        Text("\(Format.rpm(fan.computedTargetRPM ?? fan.targetRPM)) RPM")
+                            .monospacedDigit()
+                            .fontWeight(.medium)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+
+                VStack(spacing: 5) {
+                    RPMRangeBar(
+                        actual: fan.actualRPM,
+                        target: fan.computedTargetRPM ?? fan.targetRPM,
+                        minRPM: fan.minRPM,
+                        maxRPM: fan.maxRPM,
+                        tint: tint
+                    )
+                    HStack {
+                        Text("최소 \(Format.rpm(fan.minRPM))")
+                        Spacer()
+                        Text("최대 \(Format.rpm(fan.maxRPM))")
+                    }
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                }
+
+                HStack(spacing: 24) {
+                    Metric(title: "듀티", value: Format.percent(fan.dutyCyclePercent))
+                    Metric(title: "전력", value: Format.watts(fan.powerWatts))
+                    Spacer(minLength: 0)
                 }
             }
 
-            HStack(alignment: .firstTextBaseline) {
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(Format.rpm(fan.actualRPM))
-                        .font(.system(size: 34, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .contentTransition(.numericText(value: fan.actualRPM))
-                    Text("RPM").foregroundStyle(.secondary)
-                }
-                if fan.actualRPM <= 0 {
-                    Text("정지")
-                        .font(.callout.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(.quaternary, in: Capsule())
-                }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text("목표").foregroundStyle(.secondary)
-                    Text("\(Format.rpm(fan.computedTargetRPM ?? fan.targetRPM)) RPM")
-                        .monospacedDigit()
-                        .fontWeight(.medium)
-                }
-            }
-
-            VStack(spacing: 5) {
-                RPMRangeBar(
-                    actual: fan.actualRPM,
-                    target: fan.computedTargetRPM ?? fan.targetRPM,
-                    minRPM: fan.minRPM,
-                    maxRPM: fan.maxRPM,
-                    tint: tint
-                )
-                HStack {
-                    Text("최소 \(Format.rpm(fan.minRPM))")
-                    Spacer()
-                    Text("최대 \(Format.rpm(fan.maxRPM))")
-                }
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-            }
-
-            HStack(spacing: 20) {
-                Metric(title: "듀티", value: Format.percent(fan.dutyCyclePercent))
-                Metric(title: "전력", value: Format.watts(fan.powerWatts))
-                Spacer()
-            }
+            // 같은 줄의 다른 카드가 더 길면 남는 높이를 여기서 흡수해 아래 모드 영역을 바닥에 맞춘다.
+            Spacer(minLength: 14)
 
             Divider()
 
-            Picker("제어 방식", selection: Binding(
-                get: { kind },
-                set: { viewModel.setMode(viewModel.mode($0, startingFrom: fan), forFan: fan.id) }
-            )) {
-                ForEach(ModeKind.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            modeControls(kind: kind)
+                .padding(.top, 14)
+        }
+        .card(fillsHeight: true)
+        .accessibilityElement(children: .contain)
+    }
 
-            switch fan.appliedMode {
-            case .constant(let rpm):
+    /// 모드 선택 줄. 오른쪽 끝에는 모드별 보조 동작이나 값이 오고, 고정 속도일 때만 아래에 슬라이더가 붙는다.
+    @ViewBuilder
+    private func modeControls(kind: ModeKind) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Picker("제어 방식", selection: Binding(
+                    get: { kind },
+                    set: { viewModel.setMode(viewModel.mode($0, startingFrom: fan), forFan: fan.id) }
+                )) {
+                    ForEach(ModeKind.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+
+                Spacer(minLength: 0)
+
+                if case .sensorCurve = fan.appliedMode {
+                    Button("커브 편집", systemImage: "chart.xyaxis.line", action: showCurves)
+                        .buttonStyle(.glass)
+                }
+            }
+            .frame(minHeight: 30)
+
+            if case .constant(let rpm) = fan.appliedMode {
                 CommittingSlider(
                     value: Double(rpm),
                     range: fan.minRPM...max(fan.minRPM + 1, fan.maxRPM),
@@ -328,16 +413,14 @@ struct FanCard: View {
                         Text("\(Format.rpm(value)) RPM").monospacedDigit().fontWeight(.medium)
                     }
                 }
-            case .sensorCurve:
-                Button("커브 편집", systemImage: "chart.xyaxis.line", action: showCurves)
-                    .buttonStyle(.glass)
-            case .auto:
-                EmptyView()
+                .frame(height: Self.sliderRowHeight, alignment: .top)
+            } else if reservesSliderRow {
+                Color.clear.frame(height: Self.sliderRowHeight)
             }
         }
-        .card()
-        .accessibilityElement(children: .contain)
     }
+
+    private static let sliderRowHeight: CGFloat = 44
 
     private var modeSummary: String {
         switch fan.appliedMode {
@@ -378,13 +461,32 @@ struct PinnedStrip: View {
                     .foregroundStyle(.secondary)
                     .card()
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12)], spacing: 12) {
-                    ForEach(pinned) { sensor in
-                        SensorTile(viewModel: viewModel, sensor: sensor)
+                let columns = Self.columnCount(for: pinned.count)
+                let rows = stride(from: 0, to: pinned.count, by: columns).map {
+                    Array(pinned[$0..<min($0 + columns, pinned.count)])
+                }
+                Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+                    ForEach(rows, id: \.first?.id) { row in
+                        GridRow {
+                            ForEach(row) { sensor in
+                                SensorTile(viewModel: viewModel, sensor: sensor)
+                            }
+                            ForEach(row.count..<columns, id: \.self) { _ in
+                                Color.clear.gridCellUnsizedAxes([.vertical])
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    /// 한 줄 최대 5칸. 5개를 넘으면 줄마다 개수가 고르게 나뉘도록 열 수를 정한다(6 → 3+3, 7 → 4+3).
+    static func columnCount(for count: Int) -> Int {
+        let maxColumns = 5
+        guard count > maxColumns else { return max(count, 1) }
+        let rowCount = (count + maxColumns - 1) / maxColumns
+        return (count + rowCount - 1) / rowCount
     }
 }
 
@@ -393,28 +495,48 @@ struct SensorTile: View {
     let sensor: SensorReading
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: sensor.kind == .power ? "bolt.fill" : sensor.category.symbolName)
                     .foregroundStyle(.secondary)
-                    .frame(width: 18)
-                Text(sensor.displayName).lineLimit(1)
+                    .frame(width: 16)
+                // 좁은 칸에서는 어절 단위로 두 줄까지 쓴다.
+                Text(sensor.displayName)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            // 같은 줄의 다른 칸 제목이 두 줄이면 남는 높이를 여기서 흡수해 값과 보조 줄을 바닥에 맞춘다.
+            Spacer(minLength: 8)
+
+            HStack(alignment: .center, spacing: 6) {
+                Text(viewModel.formatValue(sensor))
+                    .font(.system(size: 24, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .contentTransition(.numericText(value: sensor.value))
                 Spacer(minLength: 0)
                 if sensor.kind == .temperature {
                     ThermalBadge(celsius: sensor.value, showsTitle: false)
                 }
             }
-            Text(viewModel.formatValue(sensor))
-                .font(.system(size: 24, weight: .semibold, design: .rounded))
+            .padding(.bottom, 6)
+
+            Text(detail)
+                .foregroundStyle(.secondary)
                 .monospacedDigit()
-                .contentTransition(.numericText(value: sensor.value))
-            if sensor.id == "virtual:cpu_max", let avg = viewModel.sensor("virtual:cpu_avg") {
-                Text("평균 \(viewModel.formatTemperature(avg.value))")
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
+                .lineLimit(1)
         }
-        .card(padding: 14)
+        .card(padding: 14, fillsHeight: true)
         .accessibilityElement(children: .combine)
+    }
+
+    /// 모든 칸에 같은 높이의 보조 줄을 둔다. CPU 최대는 평균을, 나머지는 이번 세션의 최고값을 보여준다.
+    private var detail: String {
+        if sensor.id == "virtual:cpu_max", let avg = viewModel.sensor("virtual:cpu_avg") {
+            return "평균 \(viewModel.formatTemperature(avg.value))"
+        }
+        return "최고 \(viewModel.formatValue(sensor, sensor.maxSessionValue))"
     }
 }

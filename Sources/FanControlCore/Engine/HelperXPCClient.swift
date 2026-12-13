@@ -26,15 +26,52 @@ final class ReplyGate: Sendable {
 
 @MainActor struct HelperXPCClient {
     private let daemon = SMAppService.daemon(plistName: FanControlConstants.helperDaemonPlistName)
-    var status: HelperStatus {
-        switch daemon.status {
-        case .enabled: .enabled
-        case .notRegistered: .notRegistered
-        case .requiresApproval: .requiresApproval
-        default: .unavailable("팬 제어 도우미를 찾을 수 없습니다.")
+
+    nonisolated static func bundleHasHelperFiles(in bundleURL: URL = Bundle.main.bundleURL) -> Bool {
+        let fm = FileManager.default
+        let plistPath = bundleURL.appending(
+            path: "Contents/Library/LaunchDaemons/\(FanControlConstants.helperDaemonPlistName)"
+        ).path
+        let helperPath = bundleURL.appending(path: "Contents/MacOS/FanControlHelper").path
+        return fm.fileExists(atPath: plistPath) && fm.fileExists(atPath: helperPath)
+    }
+
+    nonisolated static func mapStatus(
+        _ rawStatus: SMAppService.Status,
+        bundleHasHelperFiles: Bool
+    ) -> HelperStatus {
+        switch rawStatus {
+        case .enabled:
+            .enabled
+        case .notRegistered:
+            .notRegistered
+        case .requiresApproval:
+            .requiresApproval
+        case .notFound:
+            bundleHasHelperFiles
+                ? .notRegistered
+                : .unavailable("앱 번들 내부에 팬 제어 도우미가 없습니다.")
+        @unknown default:
+            .unavailable("팬 제어 도우미 상태를 확인할 수 없습니다.")
         }
     }
-    func register() throws { try daemon.register() }
+
+    var status: HelperStatus {
+        Self.mapStatus(daemon.status, bundleHasHelperFiles: Self.bundleHasHelperFiles())
+    }
+
+    func register() throws {
+        do {
+            try daemon.register()
+        } catch {
+            // macOS often throws Operation not permitted while recording the daemon as requiresApproval.
+            let current = daemon.status
+            if current == .requiresApproval || current == .enabled {
+                return
+            }
+            throw error
+        }
+    }
     func unregister() async throws { try await daemon.unregister() }
     func openSettings() { SMAppService.openSystemSettingsLoginItems() }
     var loginEnabled: Bool { SMAppService.mainApp.status == .enabled }

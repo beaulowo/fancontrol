@@ -230,6 +230,9 @@ public final class FanControlViewModel {
             alertMessage = "제어 권한 도우미를 등록하지 못했습니다. \(error.localizedDescription)"
         }
         await service.refreshHelperStatus()
+        if helperStatus == .requiresApproval {
+            service.openLoginItemsSettings()
+        }
     }
 
     public func unregisterHelper() async {

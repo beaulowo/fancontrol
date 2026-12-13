@@ -93,7 +93,7 @@ public struct FanControlMenuBarPopover: View {
                 PopoverSection(title: "팬") {
                     VStack(spacing: 12) {
                         ForEach(viewModel.fans) { fan in
-                            PopoverFanRow(viewModel: viewModel, fan: fan)
+                            PopoverFanRow(fan: fan)
                         }
                     }
                 }
@@ -213,7 +213,7 @@ private struct PopoverPresetGrid: View {
                                 .minimumScaleFactor(0.9)
                         }
                         .fontWeight(selected ? .semibold : .regular)
-                        .foregroundStyle(selected ? Color.white : Color.primary)
+                        .modifier(PillForeground(selected: selected))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
                         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -247,29 +247,18 @@ private struct PresetTileSurface: ViewModifier {
 }
 
 private struct PopoverFanRow: View {
-    let viewModel: FanControlViewModel
     let fan: FanSnapshot
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 SpinningFan(rpm: fan.actualRPM, maxRPM: fan.maxRPM, size: 16)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(fan.name)
-                    Text(fan.actualRPM > 0 ? "\(Format.rpm(fan.actualRPM)) RPM" : "정지")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
+                Text(fan.name)
                 Spacer()
-                Picker("제어 방식", selection: Binding(
-                    get: { ModeKind(fan.appliedMode) },
-                    set: { viewModel.setMode(viewModel.mode($0, startingFrom: fan), forFan: fan.id) }
-                )) {
-                    ForEach(ModeKind.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
+                Text(fan.actualRPM > 0 ? "\(Format.rpm(fan.actualRPM)) RPM" : "정지")
+                    .monospacedDigit()
+                    .fontWeight(.medium)
+                    .foregroundStyle(fan.actualRPM > 0 ? .primary : .secondary)
             }
             RPMRangeBar(
                 actual: fan.actualRPM,
@@ -279,20 +268,6 @@ private struct PopoverFanRow: View {
                 tint: fan.isOverriddenByEmergency ? .red : .accentColor,
                 height: 6
             )
-            if case .constant(let rpm) = fan.appliedMode {
-                CommittingSlider(
-                    value: Double(rpm),
-                    range: fan.minRPM...max(fan.minRPM + 1, fan.maxRPM),
-                    step: 50,
-                    commit: { viewModel.setMode(.constant(rpm: Int($0)), forFan: fan.id) }
-                ) { value in
-                    HStack {
-                        Text("고정 속도").foregroundStyle(.secondary)
-                        Spacer()
-                        Text("\(Format.rpm(value)) RPM").monospacedDigit()
-                    }
-                }
-            }
         }
     }
 }

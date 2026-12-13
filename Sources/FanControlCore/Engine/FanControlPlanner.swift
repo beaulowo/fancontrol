@@ -43,7 +43,9 @@ struct FanControlPlanner {
     static func needsCommand(_ fan: FanSnapshot, last: Double?) -> Bool {
         guard let rpm = fan.computedTargetRPM else { return last != nil || fan.hardwareModeRaw != 0 }
         guard let last else { return true }
-        let tolerance: Double = fan.isOverriddenByEmergency ? 0 : 25
+        let exact = fan.isOverriddenByEmergency || rpm == 0 || rpm <= fan.minRPM + 1
+            || rpm >= fan.maxRPM - 1 || (last == 0) != (rpm == 0)
+        let tolerance: Double = exact ? 0 : 75
         return abs(last - rpm) > tolerance || fan.hardwareModeRaw != 1 || abs(fan.targetRPM - last) > 1
     }
 }

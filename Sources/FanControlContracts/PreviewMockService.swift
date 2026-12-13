@@ -131,26 +131,53 @@ public final class PreviewMockService: FanControlServiceProtocol {
 
     public func updateFanMode(fanIndex: Int?, mode: FanControlMode) {
         guard var preset = configuration.presets.first(where: { $0.id == configuration.selectedPresetID }) else { return }
+        let isImplicitCustom = preset.id == BuiltInPresets.quickCustomID || (!preset.isBuiltIn && preset.name == "사용자 설정")
+        if fanIndex == nil, mode == .auto, preset.isBuiltIn || isImplicitCustom {
+            configuration.selectedPresetID = BuiltInPresets.autoID
+            currentSnapshot.activePresetID = BuiltInPresets.autoID
+            applyActivePresetToSnapshot()
+            onUpdate?()
+            return
+        }
         if preset.isBuiltIn {
-            let custom = FanPreset(
-                id: UUID(),
-                name: "사용자 설정",
-                symbolName: "slider.horizontal.3",
-                isBuiltIn: false,
-                syncAllFans: fanIndex == nil,
-                defaultMode: mode,
-                perFanModes: fanIndex.map { [$0: mode] } ?? [:]
-            )
-            configuration.presets.append(custom)
-            configuration.selectedPresetID = custom.id
-            currentSnapshot.activePresetID = custom.id
+            let baseDefault = preset.defaultMode
+            if let existingIdx = configuration.presets.firstIndex(where: {
+                $0.id == BuiltInPresets.quickCustomID || (!$0.isBuiltIn && $0.name == "사용자 설정")
+            }) {
+                var reused = configuration.presets[existingIdx]
+                reused.name = "사용자 설정"
+                reused.symbolName = "slider.horizontal.3"
+                reused.syncAllFans = fanIndex == nil
+                reused.defaultMode = fanIndex == nil ? mode : baseDefault
+                reused.perFanModes = fanIndex.map { [$0: mode] } ?? [:]
+                configuration.presets[existingIdx] = reused
+                configuration.selectedPresetID = reused.id
+                currentSnapshot.activePresetID = reused.id
+            } else {
+                let custom = FanPreset(
+                    id: BuiltInPresets.quickCustomID,
+                    name: "사용자 설정",
+                    symbolName: "slider.horizontal.3",
+                    isBuiltIn: false,
+                    syncAllFans: fanIndex == nil,
+                    defaultMode: fanIndex == nil ? mode : baseDefault,
+                    perFanModes: fanIndex.map { [$0: mode] } ?? [:]
+                )
+                configuration.presets.append(custom)
+                configuration.selectedPresetID = custom.id
+                currentSnapshot.activePresetID = custom.id
+            }
         } else {
+            if isImplicitCustom {
+                preset.symbolName = "slider.horizontal.3"
+            }
             if let fanIndex {
                 preset.syncAllFans = false
                 preset.perFanModes[fanIndex] = mode
             } else {
                 preset.syncAllFans = true
                 preset.defaultMode = mode
+                preset.perFanModes = [:]
             }
             savePreset(preset)
         }

@@ -1,3 +1,4 @@
+import AppKit
 import FanControlContracts
 import Foundation
 
@@ -37,6 +38,9 @@ private actor TelemetryReader {
     private var polling: Task<Void, Never>?
     private var sent = [Int: Double]()
     private var restoring = false
+    private var cachedHelperStatus: HelperStatus
+    private var lastHelperCheckUptime: Double = -.infinity
+    nonisolated(unsafe) private var activationObserver: NSObjectProtocol?
 
     public convenience init() { self.init(store: ConfigurationStore()) }
 
@@ -44,10 +48,31 @@ private actor TelemetryReader {
         self.store = store
         configuration = store.load()
         configuration.preferences.launchAtLogin = helper.loginEnabled
+        let initialHelperStatus = helper.status
+        self.cachedHelperStatus = initialHelperStatus
+        self.lastHelperCheckUptime = ProcessInfo.processInfo.systemUptime
+        currentSnapshot.helperStatus = initialHelperStatus
         currentSnapshot.activePresetID = configuration.selectedPresetID
     }
 
+    deinit {
+        if let activationObserver {
+            NotificationCenter.default.removeObserver(activationObserver)
+        }
+    }
+
     public func start() {
+        if activationObserver == nil {
+            activationObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    await self?.refreshHelperStatus()
+                }
+            }
+        }
         guard polling == nil else { return }
         polling = Task { [weak self] in
             while !Task.isCancelled {
@@ -58,6 +83,10 @@ private actor TelemetryReader {
     }
 
     public func stopAndRestoreIfNeeded() async {
+        if let observer = activationObserver {
+            NotificationCenter.default.removeObserver(observer)
+            activationObserver = nil
+        }
         polling?.cancel()
         await polling?.value
         polling = nil
@@ -95,7 +124,13 @@ private actor TelemetryReader {
             snapshot.isLowPowerMode = SystemContextMonitor.lowPower
             snapshot.thermalPressure = SystemContextMonitor.thermal
             snapshot.conflictingApps = SystemContextMonitor.conflicts
-            snapshot.helperStatus = helper.status
+            let uptime = ProcessInfo.processInfo.systemUptime
+            let recheckInterval: Double = (cachedHelperStatus == .requiresApproval) ? 5.0 : 60.0
+            if uptime - lastHelperCheckUptime >= recheckInterval {
+                cachedHelperStatus = helper.status
+                lastHelperCheckUptime = uptime
+            }
+            snapshot.helperStatus = cachedHelperStatus
             snapshot.isControlLive =
                 snapshot.helperStatus.isLiveCapable && snapshot.conflictingApps.isEmpty
             let values = Dictionary(uniqueKeysWithValues: snapshot.sensors.map { ($0.id, $0.value) })
@@ -220,14 +255,41 @@ private actor TelemetryReader {
         guard var index = config.presets.firstIndex(where: { $0.id == config.selectedPresetID }) else {
             return
         }
-        if config.presets[index].isBuiltIn {
-            var copy = config.presets[index]
-            copy.id = UUID()
-            copy.name = "사용자 설정"
-            copy.isBuiltIn = false
-            config.selectedPresetID = copy.id
-            index = config.presets.count
-            config.presets.append(copy)
+        let current = config.presets[index]
+        let isImplicitCustom =
+            current.id == BuiltInPresets.quickCustomID || (!current.isBuiltIn && current.name == "사용자 설정")
+        if fanIndex == nil, mode == .auto, current.isBuiltIn || isImplicitCustom {
+            config.selectedPresetID = BuiltInPresets.autoID
+            update(config)
+            return
+        }
+        if current.isBuiltIn {
+            let baseDefaultMode = current.defaultMode
+            if let existingIndex = config.presets.firstIndex(where: {
+                $0.id == BuiltInPresets.quickCustomID || (!$0.isBuiltIn && $0.name == "사용자 설정")
+            }) {
+                config.presets[existingIndex].name = "사용자 설정"
+                config.presets[existingIndex].symbolName = "slider.horizontal.3"
+                config.presets[existingIndex].defaultMode = baseDefaultMode
+                config.presets[existingIndex].perFanModes = [:]
+                index = existingIndex
+                config.selectedPresetID = config.presets[existingIndex].id
+            } else {
+                let copy = FanPreset(
+                    id: BuiltInPresets.quickCustomID,
+                    name: "사용자 설정",
+                    symbolName: "slider.horizontal.3",
+                    isBuiltIn: false,
+                    syncAllFans: fanIndex == nil,
+                    defaultMode: baseDefaultMode,
+                    perFanModes: [:]
+                )
+                config.selectedPresetID = copy.id
+                index = config.presets.count
+                config.presets.append(copy)
+            }
+        } else if isImplicitCustom {
+            config.presets[index].symbolName = "slider.horizontal.3"
         }
         config.presets[index].syncAllFans = fanIndex == nil
         if let fanIndex {
@@ -296,7 +358,9 @@ private actor TelemetryReader {
         await refreshHelperStatus()
     }
     public func refreshHelperStatus() async {
-        currentSnapshot.helperStatus = helper.status
+        cachedHelperStatus = helper.status
+        lastHelperCheckUptime = ProcessInfo.processInfo.systemUptime
+        currentSnapshot.helperStatus = cachedHelperStatus
         currentSnapshot.conflictingApps = SystemContextMonitor.conflicts
         currentSnapshot.isControlLive =
             currentSnapshot.helperStatus.isLiveCapable && currentSnapshot.conflictingApps.isEmpty
