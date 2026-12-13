@@ -26,14 +26,15 @@ struct TimelineCard: View {
     private static let gpuSeries = "GPU 최대"
 
     var body: some View {
-        let samples = windowedSamples
+        let domain = xDomain
+        let span = domain.upperBound.timeIntervalSince(domain.lowerBound)
+        let samples = windowedSamples(domain: domain)
         let unit = viewModel.preferences.temperatureUnit
         let tempPoints = temperaturePoints(samples, unit: unit)
         let rpmPoints = rpmPoints(samples)
         let fanNames = viewModel.fans.map(\.name)
-        let readout = selectedSample(in: samples) ?? samples.last
-        let domain = xDomain
-        let isFilling = domain.upperBound.timeIntervalSince(domain.lowerBound) < window.seconds - 1
+        let readout = selectedSample(in: samples) ?? viewModel.history.last
+        let isFilling = span < window.seconds - 1
 
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center, spacing: 12) {
@@ -78,7 +79,7 @@ struct TimelineCard: View {
                     domain: [Self.cpuSeries, Self.gpuSeries],
                     range: [Color.orange, Color.purple]
                 )
-                .chartYScale(domain: .automatic(includesZero: false))
+                .chartYScale(domain: tempYDomain(points: tempPoints, unit: unit))
                 .chartYAxisLabel(unit.symbol)
                 .chartYAxis { alignedYAxis }
                 .chartXScale(domain: domain)
@@ -120,6 +121,7 @@ struct TimelineCard: View {
                     domain: fanNames,
                     range: Array([Color.blue, Color.teal, Color.indigo, Color.cyan].prefix(max(fanNames.count, 1)))
                 )
+                .chartYScale(domain: rpmYDomain(points: rpmPoints))
                 .chartYAxisLabel("RPM")
                 .chartYAxis { alignedYAxis }
                 .chartXScale(domain: domain)
@@ -190,29 +192,101 @@ struct TimelineCard: View {
         return s < 60 ? "\(s)초" : "\(s / 60)분 \(s % 60)초"
     }
 
-    private var windowedSamples: [TelemetrySample] {
-        let start = xDomain.lowerBound
+    private func windowedSamples(domain: ClosedRange<Date>) -> [TelemetrySample] {
+        let start = domain.lowerBound
+        let span = domain.upperBound.timeIntervalSince(start)
         let inWindow = viewModel.history.filter { $0.timestamp >= start }
-        // 15분 창에서도 렌더링 비용을 일정하게 유지하도록 약 300개로 솎아낸다.
-        let stride = max(1, inWindow.count / 300)
-        guard stride > 1 else { return inWindow }
-        var result = Swift.stride(from: 0, to: inWindow.count, by: stride).map { inWindow[$0] }
-        if let last = inWindow.last, result.last?.id != last.id { result.append(last) }
-        return result
+        let bucketSeconds: Double = span < 60 ? 1.0 : (window == .five ? 3.0 : 6.0)
+        guard bucketSeconds > 1.0, !inWindow.isEmpty else { return inWindow }
+
+        var buckets = [Int: [TelemetrySample]]()
+        for sample in inWindow {
+            let key = Int(floor(sample.timestamp.timeIntervalSinceReferenceDate / bucketSeconds))
+            buckets[key, default: []].append(sample)
+        }
+
+        return buckets.keys.sorted().compactMap { key in
+            guard let group = buckets[key], let last = group.last else { return nil }
+            let cpuValues = group.compactMap(\.cpuMaxTempC)
+            let gpuValues = group.compactMap(\.gpuMaxTempC)
+            var fanTotals = [Int: (sum: Double, count: Int)]()
+            for sample in group {
+                for (fanID, rpm) in sample.fanRPMs {
+                    let prev = fanTotals[fanID] ?? (0, 0)
+                    fanTotals[fanID] = (prev.sum + rpm, prev.count + 1)
+                }
+            }
+            let avgRPMs = fanTotals.mapValues { $0.sum / Double($0.count) }
+            return TelemetrySample(
+                id: last.id,
+                timestamp: last.timestamp,
+                fanRPMs: avgRPMs,
+                cpuMaxTempC: cpuValues.isEmpty ? nil : cpuValues.reduce(0, +) / Double(cpuValues.count),
+                gpuMaxTempC: gpuValues.isEmpty ? nil : gpuValues.reduce(0, +) / Double(gpuValues.count)
+            )
+        }
     }
 
     private func temperaturePoints(_ samples: [TelemetrySample], unit: TemperatureUnit) -> [ChartPoint] {
-        var points: [ChartPoint] = []
-        points.reserveCapacity(samples.count * 2)
+        var cpuRaw: [(id: String, date: Date, value: Double)] = []
+        var gpuRaw: [(id: String, date: Date, value: Double)] = []
+        cpuRaw.reserveCapacity(samples.count)
+        gpuRaw.reserveCapacity(samples.count)
         for s in samples {
             if let v = s.cpuMaxTempC {
-                points.append(ChartPoint(id: "c\(s.id)", date: s.timestamp, value: unit.convert(v), series: Self.cpuSeries))
+                cpuRaw.append((id: "c\(s.id)", date: s.timestamp, value: unit.convert(v)))
             }
             if let v = s.gpuMaxTempC {
-                points.append(ChartPoint(id: "g\(s.id)", date: s.timestamp, value: unit.convert(v), series: Self.gpuSeries))
+                gpuRaw.append((id: "g\(s.id)", date: s.timestamp, value: unit.convert(v)))
             }
         }
-        return points
+        return smoothSeries(cpuRaw, series: Self.cpuSeries) + smoothSeries(gpuRaw, series: Self.gpuSeries)
+    }
+
+    private func smoothSeries(
+        _ raw: [(id: String, date: Date, value: Double)],
+        series: String
+    ) -> [ChartPoint] {
+        guard raw.count >= 3 else {
+            return raw.map { ChartPoint(id: $0.id, date: $0.date, value: $0.value, series: series) }
+        }
+        return raw.indices.map { i in
+            let smoothed: Double
+            if i == 0 {
+                smoothed = 0.75 * raw[0].value + 0.25 * raw[1].value
+            } else if i == raw.count - 1 {
+                smoothed = 0.25 * raw[raw.count - 2].value + 0.75 * raw[raw.count - 1].value
+            } else {
+                smoothed = 0.25 * raw[i - 1].value + 0.50 * raw[i].value + 0.25 * raw[i + 1].value
+            }
+            return ChartPoint(id: raw[i].id, date: raw[i].date, value: smoothed, series: series)
+        }
+    }
+
+    private func tempYDomain(points: [ChartPoint], unit: TemperatureUnit) -> ClosedRange<Double> {
+        let minSpan: Double = unit == .celsius ? 25.0 : 45.0
+        let margin: Double = unit == .celsius ? 3.0 : 5.0
+        guard let lo = points.map(\.value).min(), let hi = points.map(\.value).max() else {
+            return unit == .celsius ? 30.0...65.0 : 86.0...149.0
+        }
+        var low = floor((lo - margin) / 5.0) * 5.0
+        var high = ceil((hi + margin) / 5.0) * 5.0
+        if high - low < minSpan {
+            let center = (lo + hi) / 2.0
+            low = floor((center - minSpan / 2.0) / 5.0) * 5.0
+            high = low + minSpan
+        }
+        if low < 0 {
+            low = 0
+            high = max(high, minSpan)
+        }
+        return low...high
+    }
+
+    private func rpmYDomain(points: [ChartPoint]) -> ClosedRange<Double> {
+        let peak = points.map(\.value).max() ?? 0
+        let ceiling = max(3000.0, ceil((peak + 400.0) / 1000.0) * 1000.0)
+        return 0.0...ceiling
     }
 
     private func rpmPoints(_ samples: [TelemetrySample]) -> [ChartPoint] {
