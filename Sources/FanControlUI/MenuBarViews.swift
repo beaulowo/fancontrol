@@ -88,7 +88,7 @@ public struct FanControlMenuBarPopover: View {
             } accessory: {
                 if let reason = viewModel.snapshot.activeAutomationReason {
                     HStack(spacing: 4) {
-                        Text("자동 전환").foregroundStyle(.secondary)
+                        Text("자동 전환").foregroundStyle(.primary.opacity(0.75))
                         Text(reason).fontWeight(.medium)
                     }
                     .font(.callout)
@@ -152,7 +152,7 @@ public struct FanControlMenuBarPopover: View {
             Spacer()
             Label {
                 HStack(spacing: 4) {
-                    Text("열 부하").foregroundStyle(.secondary)
+                    Text("열 부하").foregroundStyle(.primary.opacity(0.75))
                     Text(snapshot.thermalPressure.localizedTitle)
                 }
             } icon: {
