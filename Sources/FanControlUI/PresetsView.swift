@@ -300,7 +300,7 @@ private struct PresetPicker: View {
 // MARK: - 앱 규칙
 
 @MainActor
-private func appIcon(for bundleID: String) -> Image? {
+private func appIcon(for bundleID: String) -> NSImage? {
     let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
     let icon = running.first(where: { $0.activationPolicy == .regular })?.icon
         ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID).map {
@@ -308,7 +308,7 @@ private func appIcon(for bundleID: String) -> Image? {
         }
     guard let image = icon?.copy() as? NSImage else { return nil }
     image.size = NSSize(width: 16, height: 16)
-    return Image(nsImage: image).renderingMode(.original)
+    return image
 }
 
 private struct AppRuleRow: View {
@@ -317,8 +317,9 @@ private struct AppRuleRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            appIcon(for: rule.bundleIdentifier)?
-                .accessibilityHidden(true)
+            if let icon = appIcon(for: rule.bundleIdentifier) {
+                Image(nsImage: icon).accessibilityHidden(true)
+            }
             Text(rule.appName)
                 .foregroundStyle(rule.isEnabled ? .primary : .secondary)
                 .help(rule.bundleIdentifier)
@@ -367,38 +368,61 @@ private struct AppRuleRow: View {
     }
 }
 
-private struct AddAppRuleMenu: View {
+private struct AddAppRuleMenu: NSViewRepresentable {
     let viewModel: FanControlViewModel
     let manualEntry: () -> Void
 
-    var body: some View {
-        Menu {
-            let existing = Set(viewModel.configuration.automation.appRules.map(\.bundleIdentifier))
-            let apps = viewModel.runningUserApplications().filter { !existing.contains($0.bundleIdentifier) }
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: true)
+        button.isBordered = false
+        button.addItem(withTitle: "앱 추가")
+        button.item(at: 0)?.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
+        button.menu?.delegate = context.coordinator
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        return button
+    }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+        context.coordinator.parent = self
+        button.isEnabled = context.environment.isEnabled
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    @MainActor
+    final class Coordinator: NSObject, NSMenuDelegate {
+        var parent: AddAppRuleMenu
+
+        init(_ parent: AddAppRuleMenu) { self.parent = parent }
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            // 펼침 버튼의 첫 항목은 닫힌 상태에서 보이는 제목이다.
+            while menu.items.count > 1 { menu.removeItem(at: 1) }
+            let model = parent.viewModel
+            let existing = Set(model.configuration.automation.appRules.map(\.bundleIdentifier))
+            let apps = model.runningUserApplications().filter { !existing.contains($0.bundleIdentifier) }
             if apps.isEmpty {
-                Text("추가할 수 있는 실행 중인 앱이 없습니다")
+                menu.addItem(withTitle: "추가할 수 있는 실행 중인 앱이 없습니다", action: nil, keyEquivalent: "")
             } else {
-                Section("실행 중인 앱") {
-                    ForEach(apps) { app in
-                        Button {
-                            AppRuleFactory.add(viewModel, bundleID: app.bundleIdentifier, name: app.name)
-                        } label: {
-                            Label {
-                                Text(app.name)
-                            } icon: {
-                                appIcon(for: app.bundleIdentifier)
-                            }
-                        }
-                    }
+                menu.addItem(.sectionHeader(title: "실행 중인 앱"))
+                for app in apps {
+                    let item = menu.addItem(withTitle: app.name, action: #selector(addApp), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = app
+                    item.image = appIcon(for: app.bundleIdentifier)
+                    if #available(macOS 27, *) { item.preferredImageVisibility = .visible }
                 }
             }
-            Divider()
-            Button("직접 입력…", action: manualEntry)
-        } label: {
-            Label("앱 추가", systemImage: "plus")
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "직접 입력…", action: #selector(addManually), keyEquivalent: "").target = self
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
+
+        @objc private func addApp(_ sender: NSMenuItem) {
+            guard let app = sender.representedObject as? RunningAppSummary else { return }
+            AppRuleFactory.add(parent.viewModel, bundleID: app.bundleIdentifier, name: app.name)
+        }
+
+        @objc private func addManually() { parent.manualEntry() }
     }
 }
 
