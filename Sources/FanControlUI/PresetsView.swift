@@ -9,7 +9,7 @@ struct PresetsView: View {
     @State private var isExporting = false
     @State private var isConfirmingImport = false
     @State private var isImporting = false
-    @State private var pendingDelete: FanPreset?
+    @State private var pendingReset: FanPreset?
     @State private var isAddingManualRule = false
 
     var body: some View {
@@ -18,13 +18,13 @@ struct PresetsView: View {
         Form {
             Section("기본 프리셋") {
                 ForEach(viewModel.presets.filter(\.isBuiltIn)) { preset in
-                    PresetRow(viewModel: viewModel, preset: preset, requestDelete: {})
+                    PresetRow(viewModel: viewModel, preset: preset, requestReset: {})
                 }
             }
 
             Section(BuiltInPresets.customName) {
                 if let custom = viewModel.customPreset {
-                    PresetRow(viewModel: viewModel, preset: custom, requestDelete: { pendingDelete = custom })
+                    PresetRow(viewModel: viewModel, preset: custom, requestReset: { pendingReset = custom })
                 } else {
                     Text("기본 프리셋을 고치거나 복사하면 여기에 저장됩니다.")
                         .foregroundStyle(.secondary)
@@ -106,14 +106,14 @@ struct PresetsView: View {
             Text("현재 프리셋, 자동 전환, 안전 설정이 가져온 파일의 내용으로 바뀝니다.")
         }
         .confirmationDialog(
-            "‘\(pendingDelete?.name ?? "")’ 프리셋을 삭제할까요?",
-            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-            presenting: pendingDelete
+            "‘\(pendingReset?.name ?? "")’ 프리셋을 초기화할까요?",
+            isPresented: Binding(get: { pendingReset != nil }, set: { if !$0 { pendingReset = nil } }),
+            presenting: pendingReset
         ) { preset in
-            Button("삭제", role: .destructive) { viewModel.deletePreset(preset.id) }
+            Button("초기화", role: .destructive) { viewModel.deletePreset(preset.id) }
             Button("취소", role: .cancel) {}
         } message: { _ in
-            Text("이 프리셋을 쓰던 자동 전환 규칙은 더 이상 적용되지 않습니다.")
+            Text("사용자 설정과 연결된 자동 전환 규칙이 삭제됩니다. 사용자 설정을 선택한 경우 자동으로 돌아갑니다.")
         }
         .sheet(isPresented: $isAddingManualRule) {
             ManualRuleSheet(viewModel: viewModel)
@@ -133,10 +133,11 @@ struct PresetsView: View {
 private struct PresetRow: View {
     let viewModel: FanControlViewModel
     let preset: FanPreset
-    let requestDelete: () -> Void
+    let requestReset: () -> Void
 
-    @State private var isRenaming = false
+    @FocusState private var editingName: Bool
     @State private var draftName = ""
+    @State private var isEditing = false
 
     private var title: String { preset.isBuiltIn ? preset.name : (preset.customDetail ?? summary) }
 
@@ -158,10 +159,31 @@ private struct PresetRow: View {
             }
             .frame(width: 28, height: 28)
 
-            Text(title)
-                .lineLimit(1)
-
-            Spacer(minLength: 12)
+            if preset.isBuiltIn {
+                Text(title).lineLimit(1)
+                Spacer(minLength: 12)
+            } else if isEditing {
+                TextField("사용자 설정 이름", text: $draftName)
+                    .labelsHidden()
+                    .textFieldStyle(.plain)
+                    .focused($editingName)
+                    .onAppear { editingName = true }
+                    .onSubmit { saveName() }
+                    .onExitCommand { isEditing = false }
+                    .onChange(of: editingName) { _, focused in
+                        if !focused { saveName() }
+                    }
+            } else {
+                Button {
+                    draftName = title
+                    isEditing = true
+                } label: {
+                    Text(title).lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                .help("이름 편집")
+                Spacer(minLength: 12)
+            }
 
             Group {
                 if active {
@@ -176,15 +198,13 @@ private struct PresetRow: View {
 
             Group {
                 if !preset.isBuiltIn {
-                    Menu {
-                        Button("이름 변경…") {
-                            draftName = title
-                            isRenaming = true
-                        }
-                        Button("삭제…", systemImage: "trash", role: .destructive, action: requestDelete)
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
+                    Button("사용자 설정 초기화", systemImage: "arrow.counterclockwise") {
+                        editingName = false
+                        requestReset()
                     }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("사용자 설정 초기화")
                 } else if !preset.isAutoOnly {
                     Menu {
                         Button("사용자 설정으로 복사", systemImage: "document.on.document") {
@@ -193,6 +213,7 @@ private struct PresetRow: View {
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
+                    .accessibilityLabel("\(title) 추가 동작")
                 } else {
                     // 자동은 복사할 내용이 없다. 다른 줄과 오른쪽 끝을 맞추기 위해 자리만 둔다.
                     Color.clear.accessibilityHidden(true)
@@ -202,20 +223,17 @@ private struct PresetRow: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .frame(width: 28)
-            .accessibilityLabel("\(title) 추가 동작")
         }
-        .alert("사용자 설정 세부 이름 변경", isPresented: $isRenaming) {
-            TextField("이름", text: $draftName)
-            Button("취소", role: .cancel) {}
-            Button("저장") {
-                var updated = preset
-                let name = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
-                updated.customDetail = name.isEmpty ? nil : name
-                viewModel.savePreset(updated)
-            }
-        } message: {
-            Text("이름을 비우면 현재 팬 설정을 자동으로 표시합니다.")
-        }
+    }
+
+    private func saveName() {
+        guard isEditing else { return }
+        isEditing = false
+        let name = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name != title else { return }
+        var updated = preset
+        updated.customDetail = name.isEmpty ? nil : name
+        viewModel.savePreset(updated)
     }
 
     private var summary: String {
