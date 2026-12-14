@@ -12,6 +12,10 @@ struct CurveSectionView: View {
 
         ScrollView {
             VStack(alignment: .leading, spacing: Metrics.sectionSpacing) {
+                if !viewModel.helperStatus.isLiveCapable {
+                    HelperBanner(viewModel: viewModel)
+                }
+
                 HStack(alignment: .center, spacing: 16) {
                     CurvePresetMenu(viewModel: viewModel)
 
@@ -201,7 +205,7 @@ private struct CurveEditor: View {
                 .card()
 
             if isBuiltInPreset {
-                Label("기본 프리셋을 고치면 사용자 프리셋으로 따로 저장됩니다.", systemImage: "info.circle")
+                Label("기본 프리셋을 고치면 사용자 설정에 저장됩니다.", systemImage: "info.circle")
                     .foregroundStyle(.secondary)
             }
         }
@@ -247,23 +251,25 @@ private struct CurveEditor: View {
                 }
             }
             GridRow(alignment: .firstTextBaseline) {
-                tuningLabel("히스테리시스")
+                tuningLabel("감속 여유 온도")
                 CommittingSlider(
                     value: draft.hysteresisC,
                     range: 0.5...10.0,
                     step: 0.5,
-                    commit: { draft.hysteresisC = $0; commit(draft) }
+                    commit: { draft.hysteresisC = $0; commit(draft) },
+                    accessibilityTitle: "감속 여유 온도"
                 ) { value in
                     sliderHeader(hint: "온도가 이만큼 내려가야 속도를 낮춥니다", value: deltaString(value, unit: unit))
                 }
             }
             GridRow(alignment: .firstTextBaseline) {
-                tuningLabel("반응 속도 제한")
+                tuningLabel("속도 변화 한도")
                 CommittingSlider(
                     value: Double(draft.maxRampRPMPerSecond),
                     range: 100...3000,
                     step: 50,
-                    commit: { draft.maxRampRPMPerSecond = Int($0); commit(draft) }
+                    commit: { draft.maxRampRPMPerSecond = Int($0); commit(draft) },
+                    accessibilityTitle: "속도 변화 한도"
                 ) { value in
                     sliderHeader(hint: "값이 낮을수록 속도가 부드럽게 바뀝니다", value: "\(Format.rpm(value)) RPM/초")
                 }
@@ -385,6 +391,20 @@ private struct CurveCanvas: View {
     let onCommit: () -> Void
 
     @FocusState private var focused: Bool
+    @State private var handleDrag: HandleDrag?
+    /// 시스템이 끌기를 취소하면 onEnded가 오지 않는다. 이 값이 풀리는 것으로 끝을 확실히 감지한다.
+    @GestureState private var isPressingHandle = false
+
+    /// 지점을 잡은 순간의 상태. 잡은 위치와 지점 중심의 차이를 유지하고, 실제로 바뀌었을 때만 저장한다.
+    private struct HandleDrag {
+        let pointID: UUID
+        let center: CGPoint
+        let original: CurvePoint
+        var isMoving = false
+    }
+
+    /// 클릭만으로 지점이 움직이지 않도록 이만큼 끌어야 이동을 시작한다.
+    private static let dragThreshold: CGFloat = 3
 
     static let tempRange: ClosedRange<Double> = 30...100
     static let minGapC: Double = 1.0
@@ -413,17 +433,26 @@ private struct CurveCanvas: View {
                 .onTapGesture { selectedID = nil }
 
                 if let livePoint {
-                    LiveDot()
-                        .position(position(temp: livePoint.temp, rpm: livePoint.rpm, plot: plot))
+                    let live = position(temp: livePoint.temp, rpm: livePoint.rpm, plot: plot)
+                    // 값이 바뀔 때만 미끄러지게 한다. 창 크기나 축 범위가 바뀌면 격자와 함께 즉시 옮겨 간다.
+                    let reading = [livePoint.temp, livePoint.rpm]
+                    LiveGuides(point: live, plot: plot)
+                        .stroke(Color.accentColor.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                         .allowsHitTesting(false)
-                        .animation(reduceMotion ? nil : .smooth(duration: 0.6), value: livePoint.rpm)
-                        .animation(reduceMotion ? nil : .smooth(duration: 0.6), value: livePoint.temp)
+                        .animation(reduceMotion ? nil : .smooth(duration: 0.6), value: reading)
+                    LiveDot()
+                        .position(live)
+                        .allowsHitTesting(false)
+                        .animation(reduceMotion ? nil : .smooth(duration: 0.6), value: reading)
                 }
 
                 ForEach(Array(curve.points.enumerated()), id: \.element.id) { index, point in
                     handle(index: index, point: point, plot: plot)
                 }
             }
+        }
+        .onChange(of: isPressingHandle) { _, pressing in
+            if !pressing { finishHandleDrag() }
         }
         .focusable()
         .focusEffectDisabled()
@@ -561,19 +590,34 @@ private struct CurveCanvas: View {
             .frame(width: 30, height: 30)
             .contentShape(Circle())
             .position(position(temp: point.temperatureC, rpm: Double(point.rpm), plot: plot))
-            .animation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.35), value: selected)
+            .animation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0), value: selected)
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($isPressingHandle) { _, pressing, _ in pressing = true }
                     .onChanged { drag in
-                        selectedID = point.id
-                        focused = true
-                        isDragging = true
-                        move(pointAt: index, to: drag.location, plot: plot)
+                        if handleDrag?.pointID != point.id {
+                            // 누르는 순간 선택하고, 지점 중심을 기억해 잡은 위치 그대로 따라오게 한다.
+                            handleDrag = HandleDrag(
+                                pointID: point.id,
+                                center: position(temp: point.temperatureC, rpm: Double(point.rpm), plot: plot),
+                                original: point)
+                            selectedID = point.id
+                            focused = true
+                        }
+                        guard var current = handleDrag else { return }
+                        if !current.isMoving {
+                            guard hypot(drag.translation.width, drag.translation.height) >= Self.dragThreshold
+                            else { return }
+                            current.isMoving = true
+                            handleDrag = current
+                            isDragging = true
+                        }
+                        let target = CGPoint(
+                            x: current.center.x + drag.translation.width,
+                            y: current.center.y + drag.translation.height)
+                        move(pointAt: index, to: target, plot: plot)
                     }
-                    .onEnded { _ in
-                        isDragging = false
-                        onCommit()
-                    }
+                    .onEnded { _ in finishHandleDrag() }
             )
             .accessibilityElement()
             .accessibilityLabel("지점 \(index + 1)")
@@ -584,6 +628,15 @@ private struct CurveCanvas: View {
                 onCommit()
             }
             .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// 끝났든 취소됐든 한 번만 정리한다. 지점이 실제로 바뀌었을 때만 저장한다.
+    private func finishHandleDrag() {
+        guard let start = handleDrag else { return }
+        let changed = curve.points.first { $0.id == start.pointID } != start.original
+        handleDrag = nil
+        isDragging = false
+        if changed { onCommit() }
     }
 
     private func move(pointAt index: Int, to location: CGPoint, plot: CGRect) {
@@ -613,15 +666,32 @@ private struct CurveCanvas: View {
     }
 }
 
+/// 현재 동작점. 선택한 지점(흰 테두리)과 헷갈리지 않도록 테두리 없이 채운 점과 옅은 후광만 쓴다.
 private struct LiveDot: View {
     var body: some View {
         ZStack {
-            Circle().fill(Color.accentColor.opacity(0.22)).frame(width: 26, height: 26)
-            Circle()
-                .fill(Color.accentColor)
-                .overlay(Circle().strokeBorder(.white, lineWidth: 2))
-                .frame(width: 11, height: 11)
+            Circle().fill(Color.accentColor.opacity(0.22)).frame(width: 24, height: 24)
+            Circle().fill(Color.accentColor).frame(width: 10, height: 10)
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// 현재 동작점에서 두 축까지 잇는 점선. 점과 같은 애니메이션으로 함께 움직인다.
+private struct LiveGuides: Shape {
+    var point: CGPoint
+    let plot: CGRect
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(point.x, point.y) }
+        set { point = CGPoint(x: newValue.first, y: newValue.second) }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: point.x, y: plot.maxY))
+        path.addLine(to: point)
+        path.addLine(to: CGPoint(x: plot.minX, y: point.y))
+        return path
     }
 }

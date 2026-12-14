@@ -2,25 +2,53 @@ import FanControlContracts
 import Foundation
 
 enum AutomationEngine {
-    static func resolve(
+    struct Decision: Equatable {
+        let presetID: UUID
+        let reason: String
+    }
+
+    /// 자동 전환 규칙이 고른 프리셋. 맞는 규칙이 없거나 자동 전환이 꺼져 있으면 nil.
+    static func decision(
         _ config: AppConfiguration, running: Set<String>, lowPower: Bool, power: PowerSourceState
-    ) -> (UUID, String?) {
+    ) -> Decision? {
         let automation = config.automation
-        guard automation.isEnabled else { return (config.selectedPresetID, nil) }
+        guard automation.isEnabled else { return nil }
         let ids = Set(config.presets.map(\.id))
         for rule in automation.appRules
         where rule.isEnabled && running.contains(rule.bundleIdentifier) && ids.contains(rule.presetID) {
-            return (rule.presetID, rule.appName)
+            return Decision(presetID: rule.presetID, reason: rule.appName)
         }
         if lowPower, let id = automation.lowPowerModePresetID, ids.contains(id) {
-            return (id, PowerSourceState.lowPowerMode.localizedTitle)
+            return Decision(presetID: id, reason: PowerSourceState.lowPowerMode.localizedTitle)
         }
         if let id = power == .battery ? automation.batteryPresetID : automation.acPowerPresetID,
             ids.contains(id)
         {
-            return (id, power.localizedTitle)
+            return Decision(presetID: id, reason: power.localizedTitle)
         }
-        return (config.selectedPresetID, nil)
+        return nil
+    }
+}
+
+/// 직접 고른 프리셋과 자동 전환 사이의 우선순위.
+/// 직접 고르면 그때의 자동 전환 판정을 기억해 두고, 전원·저전력 모드·실행 중인 앱이 바뀌어
+/// 판정이 달라질 때까지 고른 프리셋을 쓴다. 판정이 바뀐 뒤에는 다시 자동 전환을 따른다.
+struct PresetArbiter {
+    private struct Manual { let baseline: AutomationEngine.Decision? }
+    private var manual: Manual?
+
+    mutating func choose(whileDeciding decision: AutomationEngine.Decision?) {
+        manual = Manual(baseline: decision)
+    }
+
+    mutating func reset() { manual = nil }
+
+    mutating func resolve(
+        _ decision: AutomationEngine.Decision?, selected: UUID
+    ) -> (presetID: UUID, reason: String?) {
+        if let manual, manual.baseline != decision { self.manual = nil }
+        guard manual == nil, let decision else { return (selected, nil) }
+        return (decision.presetID, decision.reason)
     }
 }
 

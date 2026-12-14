@@ -396,6 +396,8 @@ struct RPMRangeBar: View {
     let maxRPM: Double
     var tint: Color = .accentColor
     var height: CGFloat = 8
+    /// 최소 RPM 위치에 눈금을 그린다. 아래에 `RPMScaleLabels`를 둘 때 켠다.
+    var showsMinimum: Bool = false
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -415,6 +417,16 @@ struct RPMRangeBar: View {
 
             ZStack(alignment: .leading) {
                 RPMTrack(reduceTransparency: reduceTransparency)
+
+                if showsMinimum {
+                    // 채움에 가려져도 위아래로 나온 부분이 보이도록 막대보다 길게 그린다.
+                    // 배치 크기는 막대 높이로 묶어, 튀어나온 부분이 막대 두께를 늘리지 않게 한다.
+                    Capsule()
+                        .fill(Color.primary.opacity(0.4))
+                        .frame(width: 1.5, height: height + 6)
+                        .frame(width: 1.5, height: height)
+                        .offset(x: min(max(ratio(minRPM) * w, 1), w - 1) - 0.75)
+                }
 
                 if let ramp, rampsUp {
                     Capsule()
@@ -443,13 +455,41 @@ struct RPMRangeBar: View {
         .frame(height: height + 6)
         .accessibilityElement()
         .accessibilityLabel("팬 속도")
-        .accessibilityValue("\(Format.rpm(actual)) RPM, 최대 \(Format.rpm(maxRPM)) RPM")
+        .accessibilityValue(
+            "\(Format.rpm(actual)) RPM, 최소 \(Format.rpm(minRPM)), 최대 \(Format.rpm(maxRPM)) RPM")
     }
 
     /// 가속·감속 중일 때만 목표 RPM을 돌려준다. 정상 상태면 nil.
     private var rampTarget: Double? {
         guard let target, target > 0, abs(target - actual) > Self.settleThreshold else { return nil }
         return target
+    }
+}
+
+/// 막대 아래의 최소·최대 RPM. 막대가 0부터 시작하므로 '최소'는 왼쪽 끝이 아니라 최소 눈금 아래에 둔다.
+struct RPMScaleLabels: View {
+    let minRPM: Double
+    let maxRPM: Double
+
+    var body: some View {
+        Text("최대 \(Format.rpm(maxRPM))")
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .overlay {
+                GeometryReader { geo in
+                    let x = geo.size.width * CGFloat(max(0, min(1, minRPM / max(maxRPM, 1))))
+                    ZStack(alignment: .leading) {
+                        Color.clear
+                        Text("최소 \(Format.rpm(minRPM))")
+                            .fixedSize()
+                            // 눈금 가운데 아래에 두되 왼쪽 끝 밖으로 나가지 않게 한다.
+                            .alignmentGuide(.leading) { d in -max(0, x - d.width / 2) }
+                    }
+                }
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
+            .accessibilityElement(children: .combine)
     }
 }
 
@@ -531,25 +571,54 @@ struct CommittingSlider<Label: View>: View {
     let range: ClosedRange<Double>
     var step: Double = 1
     let commit: (Double) -> Void
+    /// 라벨을 슬라이더 위(.vertical) 또는 오른쪽(.horizontal)에 둔다.
+    var labelAxis: Axis = .vertical
+    /// 보이는 라벨이 값뿐일 때 VoiceOver가 읽을 이름.
+    var accessibilityTitle: String? = nil
     @ViewBuilder var label: (Double) -> Label
 
     @State private var draft: Double?
 
     var body: some View {
         let current = draft ?? value
-        VStack(alignment: .leading, spacing: 6) {
-            label(current)
-            Slider(
-                value: Binding(get: { draft ?? value }, set: { draft = $0 }),
-                in: range,
-                step: step
-            ) { editing in
-                if !editing, let d = draft {
-                    commit(d)
-                    draft = nil
-                }
+        switch labelAxis {
+        case .vertical:
+            VStack(alignment: .leading, spacing: 6) {
+                label(current)
+                slider
             }
-            .labelsHidden()
+        case .horizontal:
+            HStack(spacing: 10) {
+                slider
+                label(current)
+            }
+        }
+    }
+
+    private var slider: some View {
+        Slider(
+            value: Binding(get: { draft ?? value }, set: { draft = $0 }),
+            in: range,
+            step: step
+        ) { editing in
+            if !editing, let d = draft {
+                commit(d)
+                draft = nil
+            }
+        }
+        .labelsHidden()
+        .modifier(OptionalAccessibilityLabel(title: accessibilityTitle))
+    }
+}
+
+private struct OptionalAccessibilityLabel: ViewModifier {
+    let title: String?
+
+    func body(content: Content) -> some View {
+        if let title {
+            content.accessibilityLabel(title)
+        } else {
+            content
         }
     }
 }
@@ -566,14 +635,18 @@ extension FanControlViewModel {
 struct Sparkline: View {
     let values: [Double]
     var tint: Color = .accentColor
+    /// 세로 폭의 최솟값. 거의 변하지 않는 값의 작은 떨림이 큰 파도처럼 보이지 않게 한다.
+    var minimumSpan: Double = 0.5
 
     var body: some View {
         GeometryReader { geo in
             if values.count > 1, let lo = values.min(), let hi = values.max() {
-                let span = max(hi - lo, 0.5)
+                let span = max(hi - lo, minimumSpan)
+                // 폭을 넓힐 때는 가운데를 기준으로 넓혀 선이 위나 아래로 붙지 않게 한다.
+                let base = (lo + hi) / 2 - span / 2
                 let step = geo.size.width / CGFloat(values.count - 1)
                 let points = values.enumerated().map { i, v in
-                    CGPoint(x: CGFloat(i) * step, y: geo.size.height * (1 - CGFloat((v - lo) / span)))
+                    CGPoint(x: CGFloat(i) * step, y: geo.size.height * (1 - CGFloat((v - base) / span)))
                 }
                 ZStack {
                     Path { p in

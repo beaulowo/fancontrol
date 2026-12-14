@@ -16,13 +16,18 @@ struct PresetsView: View {
         let automation = viewModel.configuration.automation
 
         Form {
-            Section("프리셋") {
-                ForEach(viewModel.presets) { preset in
-                    PresetRow(
-                        viewModel: viewModel,
-                        preset: preset,
-                        requestDelete: { pendingDelete = preset }
-                    )
+            Section("기본 프리셋") {
+                ForEach(viewModel.presets.filter(\.isBuiltIn)) { preset in
+                    PresetRow(viewModel: viewModel, preset: preset, requestDelete: {})
+                }
+            }
+
+            Section(BuiltInPresets.customName) {
+                if let custom = viewModel.customPreset {
+                    PresetRow(viewModel: viewModel, preset: custom, requestDelete: { pendingDelete = custom })
+                } else {
+                    Text("기본 프리셋을 고치거나 복사하면 여기에 저장됩니다.")
+                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -56,9 +61,6 @@ struct PresetsView: View {
         .formStyle(.grouped)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button("새 프리셋", systemImage: "plus") {
-                    viewModel.createPreset()
-                }
                 Button("가져오기", systemImage: "square.and.arrow.down") {
                     isConfirmingImport = true
                 }
@@ -133,9 +135,6 @@ private struct PresetRow: View {
     let preset: FanPreset
     let requestDelete: () -> Void
 
-    @State private var name: String = ""
-    @FocusState private var nameFocused: Bool
-
     var body: some View {
         let active = preset.id == viewModel.activePresetID
 
@@ -154,24 +153,9 @@ private struct PresetRow: View {
             }
             .frame(width: 28, height: 28)
 
-            if preset.isBuiltIn {
-                Text(preset.name)
-                Text("기본")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(.quaternary, in: Capsule())
-            } else {
-                // Form 안에서 제목 열이 따로 생기지 않도록 라벨을 숨긴다.
-                TextField("프리셋 이름", text: $name, prompt: Text("프리셋 이름"))
-                    .labelsHidden()
-                    .textFieldStyle(.plain)
-                    .focused($nameFocused)
-                    .onSubmit(commitName)
-                    .onChange(of: nameFocused) { _, focused in if !focused { commitName() } }
-                    .frame(maxWidth: 240, alignment: .leading)
-            }
+            // 사용자 설정은 구역 제목이 이름을 대신하므로 지금 담긴 동작을 보여 준다.
+            Text(preset.isBuiltIn ? preset.name : summary)
+                .lineLimit(1)
 
             Spacer(minLength: 12)
 
@@ -186,14 +170,25 @@ private struct PresetRow: View {
             }
             .frame(minWidth: 72, alignment: .trailing)
 
-            Menu {
-                Button("복제", systemImage: "doc.on.doc") { viewModel.duplicatePreset(preset.id) }
+            Group {
                 if !preset.isBuiltIn {
-                    Divider()
-                    Button("삭제…", systemImage: "trash", role: .destructive, action: requestDelete)
+                    Menu {
+                        Button("삭제…", systemImage: "trash", role: .destructive, action: requestDelete)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                } else if !preset.isAutoOnly {
+                    Menu {
+                        Button("사용자 설정으로 복사", systemImage: "document.on.document") {
+                            viewModel.copyIntoCustomPreset(preset.id)
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                } else {
+                    // 자동은 복사할 내용이 없다. 다른 줄과 오른쪽 끝을 맞추기 위해 자리만 둔다.
+                    Color.clear.accessibilityHidden(true)
                 }
-            } label: {
-                Image(systemName: "ellipsis.circle")
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -201,43 +196,42 @@ private struct PresetRow: View {
             .frame(width: 28)
             .accessibilityLabel("\(preset.name) 추가 동작")
         }
-        .onAppear { name = preset.name }
-        .onChange(of: preset.name) { _, newValue in if !nameFocused { name = newValue } }
     }
 
-    private func commitName() {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            name = preset.name
-            return
+    private var summary: String {
+        guard preset.syncAllFans else { return "팬마다 따로 설정" }
+        switch preset.defaultMode {
+        case .auto: return "시스템 자동 제어"
+        case .constant(let rpm): return "고정 속도 \(Format.rpm(Double(rpm))) RPM"
+        case .sensorCurve(let curve):
+            return "\(viewModel.sensor(curve.sensorID)?.displayName ?? "센서") 기준 커브"
         }
-        guard trimmed != preset.name else { return }
-        var p = preset
-        p.name = trimmed
-        viewModel.savePreset(p)
     }
 }
 
-/// 확인된 SF Symbol만 제공한다.
+/// 확인된 SF Symbol만 제공한다. 메뉴에는 그림이 나타내는 대상을 이름으로 붙인다.
 private struct SymbolPicker: View {
     let selection: String
-    let onSelect: (String) -> Void
+    let onSelect: @MainActor (String) -> Void
 
-    static let symbols = [
-        "fan", "fan.fill", "slider.horizontal.3", "thermometer.low", "thermometer.medium", "thermometer.high",
-        "bolt.fill", "leaf", "moon", "snowflake", "flame", "wind", "hare", "tortoise",
-        "gamecontroller", "film", "hammer", "sparkles", "cpu", "memorychip",
+    static let symbols: [(symbol: String, title: String)] = [
+        ("slider.horizontal.3", "슬라이더"), ("fan", "팬"), ("fan.fill", "채운 팬"),
+        ("thermometer.low", "낮은 온도"), ("thermometer.medium", "중간 온도"), ("thermometer.high", "높은 온도"),
+        ("bolt.fill", "번개"), ("leaf", "나뭇잎"), ("moon", "달"), ("snowflake", "눈송이"), ("flame", "불꽃"),
+        ("wind", "바람"), ("hare", "토끼"), ("tortoise", "거북이"), ("gamecontroller", "게임 컨트롤러"),
+        ("film", "필름"), ("hammer", "망치"), ("sparkles", "반짝임"), ("cpu", "CPU"), ("memorychip", "메모리 칩"),
     ]
 
     var body: some View {
         Menu {
-            ForEach(Self.symbols, id: \.self) { symbol in
-                Button {
-                    onSelect(symbol)
-                } label: {
-                    Label(symbol == selection ? "현재 아이콘" : "아이콘", systemImage: symbol)
+            // 인라인 선택기는 현재 아이콘 옆에 체크 표시를 붙인다.
+            Picker("아이콘", selection: Binding(get: { selection }, set: onSelect)) {
+                ForEach(Self.symbols, id: \.symbol) { item in
+                    Label(item.title, systemImage: item.symbol).tag(item.symbol)
                 }
             }
+            .pickerStyle(.inline)
+            .labelsHidden()
         } label: {
             Image(systemName: selection)
         }

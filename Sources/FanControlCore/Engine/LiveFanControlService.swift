@@ -35,6 +35,7 @@ private actor TelemetryReader {
     private let reader = TelemetryReader()
     private var buffer = TelemetryHistoryBuffer()
     private var planner = FanControlPlanner()
+    private var arbiter = PresetArbiter()
     private var polling: Task<Void, Never>?
     private var sent = [Int: Double]()
     private var restoring = false
@@ -95,14 +96,43 @@ private actor TelemetryReader {
         }
     }
 
+    private func automationDecision(
+        _ config: AppConfiguration, context snapshot: SystemSnapshot
+    ) -> AutomationEngine.Decision? {
+        let apps = config.automation.isEnabled ? SystemContextMonitor.runningBundleIDs : []
+        return AutomationEngine.decision(
+            config, running: apps, lowPower: snapshot.isLowPowerMode, power: snapshot.powerSource)
+    }
+
     private func plan(_ snapshot: inout SystemSnapshot, peak: Double?) {
-        let apps = configuration.automation.isEnabled ? SystemContextMonitor.runningBundleIDs : []
-        (snapshot.activePresetID, snapshot.activeAutomationReason) = AutomationEngine.resolve(
-            configuration, running: apps, lowPower: snapshot.isLowPowerMode, power: snapshot.powerSource
-        )
+        (snapshot.activePresetID, snapshot.activeAutomationReason) = arbiter.resolve(
+            automationDecision(configuration, context: snapshot), selected: configuration.selectedPresetID)
         planner.compute(
             &snapshot, configuration: configuration, peak: peak, now: ProcessInfo.processInfo.systemUptime
         )
+    }
+
+    /// 사용자가 고른 프리셋은 자동 전환 조건이 바뀔 때까지 자동 전환보다 앞선다.
+    private func choose(_ presetID: UUID, in config: inout AppConfiguration) {
+        config.selectedPresetID = presetID
+        arbiter.choose(whileDeciding: automationDecision(config, context: currentSnapshot))
+    }
+
+    /// 사용자 설정은 이름이 정해진 칸 하나뿐이다. 다른 ID나 이름으로 저장해도 그 칸을 덮어쓴다.
+    /// 저장된 프리셋의 ID를 돌려준다.
+    @discardableResult
+    private static func upsert(_ preset: FanPreset, into config: inout AppConfiguration) -> UUID {
+        var preset = preset
+        if !preset.isBuiltIn {
+            preset.name = BuiltInPresets.customName
+            if let slot = config.presets.first(where: { !$0.isBuiltIn }) { preset.id = slot.id }
+        }
+        if let index = config.presets.firstIndex(where: { $0.id == preset.id }) {
+            config.presets[index] = preset
+        } else {
+            config.presets.append(preset)
+        }
+        return preset.id
     }
 
     private func accept(_ config: AppConfiguration) {
@@ -118,8 +148,7 @@ private actor TelemetryReader {
         do {
             var snapshot = try await reader.read()
             guard !Task.isCancelled else { return configuration.preferences.pollIntervalSeconds }
-            snapshot.machineModel = [SystemContextMonitor.model, SystemContextMonitor.chip].joined(
-                separator: " ")
+            snapshot.machineModel = SystemContextMonitor.displayName
             snapshot.powerSource = SystemContextMonitor.power
             snapshot.isLowPowerMode = SystemContextMonitor.lowPower
             snapshot.thermalPressure = SystemContextMonitor.thermal
@@ -141,9 +170,10 @@ private actor TelemetryReader {
                 TelemetrySample(
                     timestamp: snapshot.timestamp,
                     fanRPMs: Dictionary(uniqueKeysWithValues: snapshot.fans.map { ($0.id, $0.actualRPM) }),
+                    // 읽기 전용일 때 계산한 목표는 팬에 보내지 않으므로 팬이 실제로 따르는 목표를 남긴다.
                     fanTargetRPMs: Dictionary(
                         uniqueKeysWithValues: snapshot.fans.map {
-                            ($0.id, $0.computedTargetRPM ?? $0.targetRPM)
+                            ($0.id, snapshot.isControlLive ? $0.computedTargetRPM ?? $0.targetRPM : $0.targetRPM)
                         }),
                     cpuMaxTempC: values["virtual:cpu_max"], gpuMaxTempC: values["virtual:gpu_max"],
                     ssdTempC: values["virtual:ssd_max"],
@@ -215,16 +245,12 @@ private actor TelemetryReader {
 
     public func selectPreset(_ presetID: UUID) {
         var config = configuration
-        config.selectedPresetID = presetID
+        choose(presetID, in: &config)
         update(config)
     }
     public func savePreset(_ preset: FanPreset) {
         var config = configuration
-        if let index = config.presets.firstIndex(where: { $0.id == preset.id }) {
-            config.presets[index] = preset
-        } else {
-            config.presets.append(preset)
-        }
+        Self.upsert(preset, into: &config)
         update(config)
     }
     public func deletePreset(_ presetID: UUID) {
@@ -242,62 +268,46 @@ private actor TelemetryReader {
         if config.automation.acPowerPresetID == presetID { config.automation.acPowerPresetID = nil }
         update(config)
     }
-    public func duplicatePreset(_ presetID: UUID) -> FanPreset? {
-        guard var copy = configuration.presets.first(where: { $0.id == presetID }) else { return nil }
-        copy.id = UUID()
-        copy.name += " 복사본"
-        copy.isBuiltIn = false
-        savePreset(copy)
-        return configuration.presets.first { $0.id == copy.id }
+    /// 기본 프리셋의 내용을 하나뿐인 사용자 설정에 옮겨 적는다. 사용자 설정이 있으면 덮어쓴다.
+    public func copyIntoCustomPreset(_ presetID: UUID) -> FanPreset? {
+        guard let source = configuration.presets.first(where: { $0.id == presetID }),
+            source.isBuiltIn, !source.isAutoOnly
+        else { return nil }
+        var custom = configuration.presets.first { !$0.isBuiltIn } ?? BuiltInPresets.newCustomPreset()
+        custom.syncAllFans = source.syncAllFans
+        custom.defaultMode = source.defaultMode
+        custom.perFanModes = source.perFanModes
+        savePreset(custom)
+        return configuration.presets.first { !$0.isBuiltIn }
     }
     public func updateFanMode(fanIndex: Int?, mode: FanControlMode) {
         var config = configuration
-        guard var index = config.presets.firstIndex(where: { $0.id == config.selectedPresetID }) else {
-            return
-        }
-        let current = config.presets[index]
-        let isImplicitCustom =
-            current.id == BuiltInPresets.quickCustomID || (!current.isBuiltIn && current.name == "사용자 설정")
-        if fanIndex == nil, mode == .auto, current.isBuiltIn || isImplicitCustom {
-            config.selectedPresetID = BuiltInPresets.autoID
+        // 화면에 보이는 프리셋(자동 전환이 고른 것 포함)을 기준으로 고친다.
+        guard
+            let base = config.presets.first(where: { $0.id == currentSnapshot.activePresetID })
+                ?? config.presets.first(where: { $0.id == config.selectedPresetID })
+        else { return }
+        if fanIndex == nil, mode == .auto {
+            choose(BuiltInPresets.autoID, in: &config)
             update(config)
             return
         }
-        if current.isBuiltIn {
-            let baseDefaultMode = current.defaultMode
-            if let existingIndex = config.presets.firstIndex(where: {
-                $0.id == BuiltInPresets.quickCustomID || (!$0.isBuiltIn && $0.name == "사용자 설정")
-            }) {
-                config.presets[existingIndex].name = "사용자 설정"
-                config.presets[existingIndex].symbolName = "slider.horizontal.3"
-                config.presets[existingIndex].defaultMode = baseDefaultMode
-                config.presets[existingIndex].perFanModes = [:]
-                index = existingIndex
-                config.selectedPresetID = config.presets[existingIndex].id
-            } else {
-                let copy = FanPreset(
-                    id: BuiltInPresets.quickCustomID,
-                    name: "사용자 설정",
-                    symbolName: "slider.horizontal.3",
-                    isBuiltIn: false,
-                    syncAllFans: fanIndex == nil,
-                    defaultMode: baseDefaultMode,
-                    perFanModes: [:]
-                )
-                config.selectedPresetID = copy.id
-                index = config.presets.count
-                config.presets.append(copy)
-            }
-        } else if isImplicitCustom {
-            config.presets[index].symbolName = "slider.horizontal.3"
+        var preset = base
+        if base.isBuiltIn {
+            // 기본 프리셋은 그대로 두고 하나뿐인 사용자 설정에 옮겨 적는다.
+            preset = config.presets.first { !$0.isBuiltIn } ?? BuiltInPresets.newCustomPreset()
+            preset.defaultMode = base.defaultMode
+            preset.perFanModes = base.perFanModes
         }
-        config.presets[index].syncAllFans = fanIndex == nil
+        preset.syncAllFans = fanIndex == nil
         if let fanIndex {
-            config.presets[index].perFanModes[fanIndex] = mode
+            preset.perFanModes[fanIndex] = mode
         } else {
-            config.presets[index].defaultMode = mode
-            config.presets[index].perFanModes = [:]
+            preset.defaultMode = mode
+            preset.perFanModes = [:]
         }
+        let savedID = Self.upsert(preset, into: &config)
+        choose(savedID, in: &config)
         update(config)
     }
     public func updateAutomation(_ automation: AutomationConfig) {
@@ -337,6 +347,7 @@ private actor TelemetryReader {
         var config = try store.decode(data)
         config.preferences.launchAtLogin = helper.loginEnabled
         try store.save(config)
+        arbiter.reset()
         accept(config)
         onUpdate?()
     }

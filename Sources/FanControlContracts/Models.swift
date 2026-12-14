@@ -228,6 +228,11 @@ public struct FanPreset: Identifiable, Codable, Sendable, Equatable, Hashable {
         }
         return perFanModes[fanIndex] ?? defaultMode
     }
+
+    /// 모든 팬을 시스템 자동 제어에 맡긴다. 기본 '자동'과 같은 동작이다.
+    public var isAutoOnly: Bool {
+        defaultMode == .auto && (syncAllFans || perFanModes.values.allSatisfy { $0 == .auto })
+    }
 }
 
 public enum PowerSourceState: String, Codable, Sendable, Equatable, Hashable {

@@ -19,6 +19,11 @@ public final class FanControlViewModel {
     public var alertMessage: String?
     public private(set) var isHelperBusy = false
 
+    /// 대시보드 창의 실행 취소 관리자. 사용자 설정이 바뀐 것을 ⌘Z로 되돌릴 수 있게 한다.
+    @ObservationIgnored public weak var undoManager: UndoManager?
+    /// 기본 프리셋을 고치거나 복사해 사용자 설정이 방금 바뀌었음을 알리는 안내.
+    private(set) var customNotice: CustomPresetNotice?
+
     public init(service: any FanControlServiceProtocol) {
         self.service = service
         self.snapshot = service.currentSnapshot
@@ -54,6 +59,9 @@ public final class FanControlViewModel {
         configuration.presets.first { $0.id == snapshot.activePresetID }
             ?? configuration.presets.first { $0.id == configuration.selectedPresetID }
     }
+
+    /// 하나뿐인 사용자 설정. 아직 만들지 않았으면 nil.
+    public var customPreset: FanPreset? { configuration.presets.first { !$0.isBuiltIn } }
 
     public var temperatureSensors: [SensorReading] {
         snapshot.sensors.filter { $0.kind == .temperature }
@@ -109,43 +117,39 @@ public final class FanControlViewModel {
 
     public func deletePreset(_ id: UUID) { service.deletePreset(id) }
 
-    @discardableResult
-    public func duplicatePreset(_ id: UUID) -> FanPreset? { service.duplicatePreset(id) }
-
-    /// 새 사용자 프리셋을 만들고 반환한다. 기본 동작은 균형 커브.
-    @discardableResult
-    public func createPreset() -> FanPreset {
-        let base = configuration.presets.first { $0.id == BuiltInPresets.balancedID }?.defaultMode
-            ?? .sensorCurve(Self.fallbackCurve)
-        let preset = FanPreset(
-            name: uniquePresetName("새 프리셋"),
-            symbolName: "slider.horizontal.3",
-            isBuiltIn: false,
-            syncAllFans: true,
-            defaultMode: base
-        )
-        service.savePreset(preset)
-        return preset
+    /// 기본 프리셋을 사용자 설정에 복사한다. 이미 있던 사용자 설정은 덮어쓰고 되돌릴 수 있게 알린다.
+    public func copyIntoCustomPreset(_ id: UUID) {
+        let previous = customSlotState
+        _ = service.copyIntoCustomPreset(id)
+        noteCustomChange(from: previous, created: "사용자 설정에 복사했습니다")
     }
 
     /// 대시보드와 커브 편집기에서 쓰는 모드 변경. 동기화 중이면 모든 팬에 적용한다.
+    /// 기본 프리셋을 고치면 서비스가 사용자 설정에 옮겨 적는다.
     public func setMode(_ mode: FanControlMode, forFan fanIndex: Int?) {
         let target: Int? = (activePreset?.syncAllFans ?? true) ? nil : fanIndex
+        // 이미 그 값이면 아무것도 바꾸지 않는다. 선택된 칸을 다시 누르거나 슬라이더를 제자리에 놓아도
+        // 기본 프리셋이 사용자 설정에 복사되어 덮어쓰지 않게 한다.
+        if let preset = activePreset {
+            let current = target.map { preset.mode(forFan: $0) } ?? preset.defaultMode
+            if current == mode { return }
+        }
+        let previous = customSlotState
+        let editsBuiltIn = activePreset?.isBuiltIn == true
         service.updateFanMode(fanIndex: target, mode: mode)
+        if editsBuiltIn { noteCustomChange(from: previous, created: "사용자 설정에 저장했습니다") }
     }
 
-    /// 모든 팬 동기화 전환. 기본 프리셋은 보호되므로 사용자 사본으로 옮긴 뒤 바꾼다.
+    /// 모든 팬 동기화 전환. 기본 프리셋은 그대로 두고 사용자 설정에 옮겨 적은 뒤 바꾼다.
     public func setSyncAllFans(_ sync: Bool) {
         guard var preset = activePreset, preset.syncAllFans != sync else { return }
-        if preset.isBuiltIn {
-            preset = FanPreset(
-                name: uniquePresetName("\(preset.name) 사용자화"),
-                symbolName: "slider.horizontal.3",
-                isBuiltIn: false,
-                syncAllFans: preset.syncAllFans,
-                defaultMode: preset.defaultMode,
-                perFanModes: preset.perFanModes
-            )
+        let previous = customSlotState
+        let editsBuiltIn = preset.isBuiltIn
+        if editsBuiltIn {
+            var custom = customPreset ?? BuiltInPresets.newCustomPreset()
+            custom.defaultMode = preset.defaultMode
+            custom.perFanModes = preset.perFanModes
+            preset = custom
         }
         if !sync {
             for fan in snapshot.fans where preset.perFanModes[fan.id] == nil {
@@ -157,6 +161,64 @@ public final class FanControlViewModel {
         if preset.id != snapshot.activePresetID {
             service.selectPreset(preset.id)
         }
+        if editsBuiltIn { noteCustomChange(from: previous, created: "사용자 설정에 저장했습니다") }
+    }
+
+    // MARK: - 사용자 설정 되돌리기
+
+    private static let undoActionName = "사용자 설정 변경"
+
+    private var customSlotState: CustomSlotState {
+        CustomSlotState(custom: customPreset, selectedID: configuration.selectedPresetID)
+    }
+
+    /// 사용자 설정이 실제로 바뀌었으면 되돌릴 수 있게 기록하고 안내를 띄운다.
+    private func noteCustomChange(from previous: CustomSlotState, created: String) {
+        guard previous.custom != customPreset else { return }
+        registerUndo(restoring: previous)
+        let notice = CustomPresetNotice(
+            message: previous.custom == nil ? created : "이전 사용자 설정을 덮어썼습니다",
+            previous: previous)
+        customNotice = notice
+        AccessibilityNotification.Announcement(notice.message).post()
+    }
+
+    private func registerUndo(restoring state: CustomSlotState) {
+        guard let undoManager else { return }
+        undoManager.registerUndo(withTarget: self) { viewModel in
+            viewModel.restore(state)
+        }
+        undoManager.setActionName(Self.undoActionName)
+    }
+
+    /// 사용자 설정과 선택을 이전 상태로 돌린다. 되돌린 동작도 다시 실행할 수 있게 기록한다.
+    private func restore(_ state: CustomSlotState) {
+        let current = customSlotState
+        if let custom = state.custom {
+            service.savePreset(custom)
+        } else if let existing = current.custom {
+            service.deletePreset(existing.id)
+        }
+        if state.selectedID != configuration.selectedPresetID {
+            service.selectPreset(state.selectedID)
+        }
+        registerUndo(restoring: current)
+        customNotice = nil
+    }
+
+    /// 안내의 되돌리기 버튼. 실행 취소 목록 맨 위가 이 변경이면 그것을 쓰고, 아니면 직접 되돌린다.
+    func undoCustomChange() {
+        guard let notice = customNotice else { return }
+        if let undoManager, undoManager.canUndo, undoManager.undoActionName == Self.undoActionName {
+            undoManager.undo()
+        } else {
+            restore(notice.previous)
+        }
+        customNotice = nil
+    }
+
+    func dismissCustomNotice(_ id: UUID) {
+        if customNotice?.id == id { customNotice = nil }
     }
 
     /// 자동 → 고정/커브 전환 시 합리적인 시작값을 채운 모드를 만든다.
@@ -256,14 +318,6 @@ public final class FanControlViewModel {
 
     // MARK: - 내부
 
-    private func uniquePresetName(_ base: String) -> String {
-        let names = Set(configuration.presets.map(\.name))
-        guard names.contains(base) else { return base }
-        var n = 2
-        while names.contains("\(base) \(n)") { n += 1 }
-        return "\(base) \(n)"
-    }
-
     static let fallbackCurve = FanCurve(
         sensorID: "virtual:cpu_max",
         points: [
@@ -273,6 +327,18 @@ public final class FanControlViewModel {
             CurvePoint(temperatureC: 92, rpm: 7800),
         ]
     )
+}
+
+struct CustomSlotState: Equatable {
+    var custom: FanPreset?
+    var selectedID: UUID
+}
+
+/// 사용자 설정이 바뀌었다는 안내. 되돌리기에 쓸 이전 상태를 함께 담는다.
+struct CustomPresetNotice: Identifiable, Equatable {
+    let id = UUID()
+    let message: String
+    let previous: CustomSlotState
 }
 
 /// 팬 모드 세그먼트용 단순 분류.

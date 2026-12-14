@@ -103,7 +103,8 @@ import Testing
             AppPresetRule(bundleIdentifier: "B", appName: "B", presetID: P.performanceID),
         ])
     func resolve(_ apps: Set<String>, _ low: Bool, _ power: PowerSourceState = .battery) -> UUID {
-        AutomationEngine.resolve(config, running: apps, lowPower: low, power: power).0
+        AutomationEngine.decision(config, running: apps, lowPower: low, power: power)?.presetID
+            ?? config.selectedPresetID
     }
     #expect(resolve(["B", "A"], true) == P.maxCoolingID)
     config.automation.appRules[0].isEnabled = false
@@ -142,11 +143,109 @@ import Testing
     #expect(first.first { $0.id == "smc:power:PSTR" }?.value == 150)
     let next = aggregator.aggregate(smc: ["TPD0": 45], hid: [:])
     #expect(next.first { $0.id == "virtual:cpu_max" }?.maxSessionValue == 60)
+    // 0.5초 간격으로 읽어도 15분을 모두 보관한다.
+    let start = Date(timeIntervalSinceReferenceDate: 0)
     var history = TelemetryHistoryBuffer()
-    for i in 0...901 { history.append(TelemetrySample(systemPowerWatts: Double(i))) }
-    #expect(history.samples.count == 900)
-    #expect(history.samples.first?.systemPowerWatts == 2)
-    #expect(history.samples.last?.systemPowerWatts == 901)
+    for i in 0...2000 {
+        history.append(
+            TelemetrySample(timestamp: start.addingTimeInterval(Double(i) * 0.5), systemPowerWatts: Double(i)))
+    }
+    #expect(history.samples.count == 1801)
+    #expect(history.samples.first?.systemPowerWatts == 200)
+    #expect(history.samples.last?.systemPowerWatts == 2000)
+    // 시각이 같아도 상한을 넘지 않는다.
+    var burst = TelemetryHistoryBuffer()
+    for _ in 0...(TelemetryHistoryBuffer.capacity + 10) { burst.append(TelemetrySample(timestamp: start)) }
+    #expect(burst.samples.count == TelemetryHistoryBuffer.capacity)
+}
+
+@Test func manualSelectionOverridesAutomationUntilConditionsChange() {
+    typealias P = BuiltInPresets
+    let battery = AutomationEngine.Decision(presetID: P.silentID, reason: "배터리")
+    let adapter = AutomationEngine.Decision(presetID: P.performanceID, reason: "전원 어댑터")
+    var arbiter = PresetArbiter()
+    #expect(arbiter.resolve(battery, selected: P.balancedID).presetID == P.silentID)
+    #expect(arbiter.resolve(battery, selected: P.balancedID).reason == "배터리")
+
+    arbiter.choose(whileDeciding: battery)
+    #expect(arbiter.resolve(battery, selected: P.balancedID).presetID == P.balancedID)
+    #expect(arbiter.resolve(battery, selected: P.balancedID).reason == nil)
+    // 전원이 바뀌면 다시 자동 전환을 따르고, 되돌아와도 직접 고른 값으로 돌아가지 않는다.
+    #expect(arbiter.resolve(adapter, selected: P.balancedID).presetID == P.performanceID)
+    #expect(arbiter.resolve(battery, selected: P.balancedID).presetID == P.silentID)
+
+    // 규칙이 없을 때 고른 뒤 규칙이 생기면 규칙을 따른다.
+    arbiter.choose(whileDeciding: nil)
+    #expect(arbiter.resolve(nil, selected: P.maxCoolingID).presetID == P.maxCoolingID)
+    #expect(arbiter.resolve(adapter, selected: P.maxCoolingID).presetID == P.performanceID)
+}
+
+@MainActor @Test func selectingPresetWinsOverActiveAutomationRule() throws {
+    let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let service = LiveFanControlService(store: ConfigurationStore(url: dir.appending(path: "config.json")))
+    typealias P = BuiltInPresets
+    // 테스트에서는 첫 측정 전이므로 전원 어댑터 상태다.
+    service.updateAutomation(AutomationConfig(isEnabled: true, acPowerPresetID: P.performanceID))
+    #expect(service.currentSnapshot.activePresetID == P.performanceID)
+    #expect(service.currentSnapshot.activeAutomationReason != nil)
+
+    service.selectPreset(P.silentID)
+    #expect(service.currentSnapshot.activePresetID == P.silentID)
+    #expect(service.currentSnapshot.activeAutomationReason == nil)
+
+    // 직접 고친 팬 설정도 지금 보이는 프리셋을 기준으로 사용자 설정에 담긴다.
+    service.updateFanMode(fanIndex: nil, mode: .constant(rpm: 3000))
+    let custom = try #require(service.configuration.presets.first { !$0.isBuiltIn })
+    #expect(service.currentSnapshot.activePresetID == custom.id)
+
+    // 자동 전환 판정이 바뀌면 다시 규칙을 따른다.
+    service.updateAutomation(AutomationConfig(isEnabled: true, acPowerPresetID: P.maxCoolingID))
+    #expect(service.currentSnapshot.activePresetID == P.maxCoolingID)
+}
+
+@MainActor @Test func onlyOneCustomPresetExists() throws {
+    let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = ConfigurationStore(url: dir.appending(path: "config.json"))
+    let service = LiveFanControlService(store: store)
+    typealias P = BuiltInPresets
+    func customs() -> [FanPreset] { service.configuration.presets.filter { !$0.isBuiltIn } }
+
+    #expect(service.copyIntoCustomPreset(P.autoID) == nil)
+    let copied = try #require(service.copyIntoCustomPreset(P.silentID))
+    #expect(copied.id == P.quickCustomID && copied.name == P.customName)
+    #expect(copied.defaultMode == P.defaultPresets()[1].defaultMode)
+
+    // 아이콘은 사용자가 고른 대로 남고, 다른 프리셋을 복사하면 내용만 바뀐다.
+    var renamed = copied
+    renamed.symbolName = "hammer"
+    service.savePreset(renamed)
+    let overwritten = try #require(service.copyIntoCustomPreset(P.maxCoolingID))
+    #expect(overwritten.symbolName == "hammer")
+    #expect(overwritten.defaultMode == .constant(rpm: 7826))
+
+    // 새 ID로 저장해도 기존 칸을 덮어쓴다.
+    service.savePreset(FanPreset(name: "다른 이름", defaultMode: .constant(rpm: 4000)))
+    #expect(customs().count == 1)
+    #expect(customs().first?.id == P.quickCustomID)
+    #expect(customs().first?.defaultMode == .constant(rpm: 4000))
+    #expect(store.load() == service.configuration)
+
+    // 예전 파일의 사용자 프리셋 여러 개는 하나로 합친다.
+    let work = FanPreset(name: "작업", symbolName: "hammer", defaultMode: .constant(rpm: 3400))
+    let other = FanPreset(name: "새 프리셋", defaultMode: .constant(rpm: 5000))
+    var legacy = AppConfiguration.defaultConfiguration()
+    legacy.presets += [work, other]
+    legacy.selectedPresetID = other.id
+    legacy.automation.batteryPresetID = work.id
+    let cleaned = try store.decode(JSONEncoder().encode(legacy))
+    let survivors = cleaned.presets.filter { !$0.isBuiltIn }
+    #expect(survivors.count == 1)
+    #expect(survivors.first?.id == other.id)
+    #expect(survivors.first?.name == P.customName)
+    #expect(cleaned.selectedPresetID == other.id)
+    #expect(cleaned.automation.batteryPresetID == other.id)
 }
 
 @Test func previewAndEmergencyTargets() {
@@ -214,7 +313,9 @@ import Testing
     let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
     let store = ConfigurationStore(url: dir.appending(path: "config.json"))
-    let custom = FanPreset(name: "작업", defaultMode: .constant(rpm: 3400))
+    let custom = FanPreset(
+        id: BuiltInPresets.quickCustomID, name: BuiltInPresets.customName, symbolName: "hammer",
+        defaultMode: .constant(rpm: 3400))
     var expected = AppConfiguration.defaultConfiguration()
     expected.presets.append(custom)
     expected.selectedPresetID = custom.id

@@ -7,7 +7,18 @@ struct ConfigurationStore {
         guard let data = try? Data(contentsOf: url),
               let decoded = try? JSONDecoder().decode(AppConfiguration.self, from: data)
         else { return .defaultConfiguration() }
-        var normalized = normalizeLegacyQuickCustomPresets(decoded)
+        let normalized = normalize(decoded)
+        guard (try? validate(normalized)) != nil else { return .defaultConfiguration() }
+        if normalized != decoded {
+            try? save(normalized)
+        }
+        return normalized
+    }
+
+    /// 사용자 설정을 하나로 정리하고 기본 프리셋을 최신 정의로 바꾼다.
+    /// 빠진 기본 프리셋은 선택과 자동 전환 참조를 검사하기 전에 되살린다.
+    private func normalize(_ config: AppConfiguration) -> AppConfiguration {
+        var normalized = normalizeCustomPresets(config)
         for (index, preset) in BuiltInPresets.defaultPresets().enumerated() {
             if let existing = normalized.presets.firstIndex(where: { $0.id == preset.id }) {
                 if normalized.presets[existing].isBuiltIn {
@@ -17,54 +28,38 @@ struct ConfigurationStore {
                 normalized.presets.insert(preset, at: index)
             }
         }
-        // Restore missing built-ins before checking selection and automation references.
-        guard (try? validate(normalized)) != nil else { return .defaultConfiguration() }
-        if normalized != decoded {
-            try? save(normalized)
-        }
         return normalized
     }
 
-    private func normalizeLegacyQuickCustomPresets(_ config: AppConfiguration) -> AppConfiguration {
-        let legacyQuick = config.presets.filter {
-            !$0.isBuiltIn && ($0.id == BuiltInPresets.quickCustomID || $0.name == "사용자 설정")
+    /// 사용자 설정은 하나만 둔다. 예전 버전이나 가져온 파일에 사용자 프리셋이 여러 개면 하나만 남기고,
+    /// 자동 모드뿐인 것은 기본 '자동'과 같으므로 없앤다. 없앤 프리셋을 가리키던 선택과 규칙은 남은 쪽으로 옮긴다.
+    private func normalizeCustomPresets(_ config: AppConfiguration) -> AppConfiguration {
+        let customs = config.presets.filter { !$0.isBuiltIn }
+        // 이미 정리된 상태면 사용자가 고른 아이콘까지 그대로 둔다.
+        if customs.isEmpty
+            || (customs.count == 1 && customs[0].name == BuiltInPresets.customName && !customs[0].isAutoOnly)
+        {
+            return config
         }
-        guard !legacyQuick.isEmpty else { return config }
 
-        let isAutoOnly: (FanPreset) -> Bool = { preset in
-            preset.defaultMode == .auto && preset.perFanModes.values.allSatisfy { $0 == .auto }
-        }
-        let nonAutoQuick = legacyQuick.filter { !isAutoOnly($0) }
-        let survivor: FanPreset? = nonAutoQuick.first(where: { $0.id == config.selectedPresetID })
-            ?? nonAutoQuick.first(where: { $0.id == BuiltInPresets.quickCustomID })
-            ?? nonAutoQuick.last
+        let candidates = customs.filter { !$0.isAutoOnly }
+        let survivor: FanPreset? = candidates.first(where: { $0.id == config.selectedPresetID })
+            ?? candidates.first(where: { $0.id == BuiltInPresets.quickCustomID })
+            ?? candidates.first(where: { $0.name == BuiltInPresets.customName })
+            ?? candidates.last
 
         var remaps = [UUID: UUID]()
         var result = config
-        var kept = [FanPreset]()
-        var survivorAdded = false
-
-        for preset in config.presets {
-            let isQuick = !preset.isBuiltIn && (preset.id == BuiltInPresets.quickCustomID || preset.name == "사용자 설정")
-            if !isQuick {
-                kept.append(preset)
-                continue
+        result.presets = config.presets.compactMap { preset in
+            guard !preset.isBuiltIn else { return preset }
+            if var kept = survivor, preset.id == kept.id {
+                kept.name = BuiltInPresets.customName
+                kept.symbolName = BuiltInPresets.customSymbolName
+                return kept
             }
-            if isAutoOnly(preset) {
-                remaps[preset.id] = BuiltInPresets.autoID
-            } else if let survivor, preset.id == survivor.id, !survivorAdded {
-                var clean = survivor
-                clean.symbolName = "slider.horizontal.3"
-                kept.append(clean)
-                survivorAdded = true
-            } else if let survivor {
-                remaps[preset.id] = survivor.id
-            } else {
-                remaps[preset.id] = BuiltInPresets.autoID
-            }
+            remaps[preset.id] = preset.isAutoOnly ? BuiltInPresets.autoID : (survivor?.id ?? BuiltInPresets.autoID)
+            return nil
         }
-
-        result.presets = kept
         if let mapped = remaps[result.selectedPresetID] {
             result.selectedPresetID = mapped
         }
@@ -97,7 +92,7 @@ struct ConfigurationStore {
         return try encoder.encode(config)
     }
     func decode(_ data: Data) throws -> AppConfiguration {
-        let config = try JSONDecoder().decode(AppConfiguration.self, from: data)
+        let config = normalize(try JSONDecoder().decode(AppConfiguration.self, from: data))
         try validate(config)
         return config
     }

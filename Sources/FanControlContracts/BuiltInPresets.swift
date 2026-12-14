@@ -7,6 +7,14 @@ public enum BuiltInPresets {
     public static let performanceID = UUID(uuidString: "00000000-0000-4000-8000-000000000004")!
     public static let maxCoolingID = UUID(uuidString: "00000000-0000-4000-8000-000000000005")!
     public static let quickCustomID = UUID(uuidString: "00000000-0000-4000-8000-000000000099")!
+    /// 기본 프리셋이 아닌 프리셋은 이 이름으로 하나만 둔다.
+    public static let customName = "사용자 설정"
+    public static let customSymbolName = "slider.horizontal.3"
+
+    /// 비어 있는 사용자 설정 칸. 내용은 호출하는 쪽에서 채운다.
+    public static func newCustomPreset() -> FanPreset {
+        FanPreset(id: quickCustomID, name: customName, symbolName: customSymbolName)
+    }
 
     public static func defaultPresets() -> [FanPreset] {
         [

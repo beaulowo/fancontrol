@@ -81,19 +81,27 @@ public struct FanControlMenuBarPopover: View {
         VStack(alignment: .leading, spacing: 16) {
             header
 
-            if !viewModel.helperStatus.isLiveCapable {
-                PopoverHelperRow(viewModel: viewModel)
-            }
+            notices
 
             PopoverSection(title: "프리셋") {
                 PopoverPresetGrid(viewModel: viewModel)
+            } accessory: {
+                if let reason = viewModel.snapshot.activeAutomationReason {
+                    HStack(spacing: 4) {
+                        Text("자동 전환").foregroundStyle(.secondary)
+                        Text(reason).fontWeight(.medium)
+                    }
+                    .font(.callout)
+                    .lineLimit(1)
+                    .accessibilityElement(children: .combine)
+                }
             }
 
             if !viewModel.fans.isEmpty {
                 PopoverSection(title: "팬") {
                     VStack(spacing: 12) {
                         ForEach(viewModel.fans) { fan in
-                            PopoverFanRow(fan: fan)
+                            PopoverFanRow(fan: fan, isControlLive: viewModel.snapshot.isControlLive)
                         }
                     }
                 }
@@ -154,17 +162,107 @@ public struct FanControlMenuBarPopover: View {
         }
         .font(.callout.weight(.medium))
     }
+
+    /// 지금 설정이 팬에 그대로 적용되지 않는 이유. 색만으로 알리지 않도록 기호와 문구를 함께 쓴다.
+    @ViewBuilder
+    private var notices: some View {
+        let snapshot = viewModel.snapshot
+        if snapshot.fans.contains(where: \.isOverriddenByEmergency) {
+            let safety = viewModel.configuration.safety
+            let recovery = viewModel.preferences.temperatureUnit.format(
+                safety.emergencyThresholdC - safety.emergencyRecoveryDeltaC)
+            PopoverNotice(
+                symbol: "exclamationmark.triangle.fill",
+                tint: .red,
+                title: "비상 냉각 중",
+                isProminent: true
+            ) { EmptyView() }
+            // 끝나는 조건은 화면에 늘어놓지 않고 포인터를 올렸을 때만 보여 준다.
+            .help("\(recovery) 아래로 내려가면 원래 설정으로 돌아갑니다.")
+        }
+        if !viewModel.helperStatus.isLiveCapable {
+            PopoverHelperRow(viewModel: viewModel)
+        } else if !snapshot.conflictingApps.isEmpty {
+            PopoverNotice(
+                symbol: "exclamationmark.triangle",
+                tint: .orange,
+                title: "\(snapshot.conflictingApps.map(\.displayName).joined(separator: ", ")) 실행 중",
+                detail: "종료하면 지금 고른 설정이 적용됩니다."
+            ) { EmptyView() }
+        } else if let error = snapshot.lastControlError {
+            PopoverNotice(
+                symbol: "exclamationmark.triangle",
+                tint: .red,
+                title: "팬 설정이 적용되지 않았습니다",
+                detail: "잠시 후 다시 시도합니다."
+            ) { EmptyView() }
+            .help(error)
+        }
+    }
 }
 
-private struct PopoverSection<Content: View>: View {
+private struct PopoverSection<Content: View, Accessory: View>: View {
     let title: String
     @ViewBuilder var content: () -> Content
+    @ViewBuilder var accessory: () -> Accessory
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.headline)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title).font(.headline)
+                Spacer(minLength: 8)
+                accessory()
+            }
             content()
         }
+    }
+}
+
+extension PopoverSection where Accessory == EmptyView {
+    init(title: String, @ViewBuilder content: @escaping () -> Content) {
+        self.init(title: title, content: content, accessory: { EmptyView() })
+    }
+}
+
+/// 팝오버 상단의 안내. 제목은 상황을, 보조 문구는 결과나 해결 방법을 한 줄로 말한다.
+/// 버튼은 문구 아래에 둔다. 옆에 두면 문구 폭이 좁아져 줄이 바뀐다.
+private struct PopoverNotice<Accessory: View>: View {
+    let symbol: String
+    let tint: Color
+    let title: String
+    var detail: String? = nil
+    /// 비상 상황처럼 바로 눈에 띄어야 하는 안내. 제목을 키우고 바탕색을 진하게 한다.
+    var isProminent = false
+    @ViewBuilder var accessory: () -> Accessory
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: symbol)
+                .font(.title3)
+                .foregroundStyle(tint)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(isProminent ? .title3.weight(.semibold) : .body.weight(.medium))
+                if let detail {
+                    Text(detail)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if Accessory.self != EmptyView.self {
+                    accessory()
+                        .padding(.top, 6)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.glass)
+        .padding(10)
+        .background(
+            tint.opacity(isProminent ? 0.2 : 0.12),
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -172,13 +270,12 @@ private struct PopoverHelperRow: View {
     let viewModel: FanControlViewModel
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.shield")
-                .font(.title3)
-                .foregroundStyle(.orange)
-            Text("읽기 전용 미리보기")
-                .fontWeight(.medium)
-            Spacer()
+        PopoverNotice(
+            symbol: "exclamationmark.shield",
+            tint: .orange,
+            title: "읽기 전용 미리보기",
+            detail: detail
+        ) {
             switch viewModel.helperStatus {
             case .requiresApproval:
                 Button("시스템 설정 열기") { viewModel.openLoginItemsSettings() }
@@ -189,9 +286,14 @@ private struct PopoverHelperRow: View {
                 EmptyView()
             }
         }
-        .buttonStyle(.glass)
-        .padding(10)
-        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private var detail: String? {
+        switch viewModel.helperStatus {
+        case .requiresApproval: return "허용하면 지금 고른 설정이 적용됩니다."
+        case .notRegistered: return "등록하면 지금 고른 설정이 적용됩니다."
+        default: return nil
+        }
     }
 }
 
@@ -250,11 +352,13 @@ private struct PresetTileSurface: ViewModifier {
 
 private struct PopoverFanRow: View {
     let fan: FanSnapshot
+    let isControlLive: Bool
 
     var body: some View {
+        let tint: Color = fan.isOverriddenByEmergency ? .red : .accentColor
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                SpinningFan(rpm: fan.actualRPM, maxRPM: fan.maxRPM, size: 16)
+                SpinningFan(rpm: fan.actualRPM, maxRPM: fan.maxRPM, size: 16, tint: tint)
                 Text(fan.name)
                 Spacer()
                 Text(fan.actualRPM > 0 ? "\(Format.rpm(fan.actualRPM)) RPM" : "정지")
@@ -264,10 +368,11 @@ private struct PopoverFanRow: View {
             }
             RPMRangeBar(
                 actual: fan.actualRPM,
-                target: fan.computedTargetRPM ?? fan.targetRPM,
+                // 읽기 전용이면 계산한 목표는 아직 보내지 않은 값이므로 팬이 실제로 향하는 값만 표시한다.
+                target: isControlLive ? fan.computedTargetRPM ?? fan.targetRPM : fan.targetRPM,
                 minRPM: fan.minRPM,
                 maxRPM: fan.maxRPM,
-                tint: fan.isOverriddenByEmergency ? .red : .accentColor,
+                tint: tint,
                 height: 6
             )
         }

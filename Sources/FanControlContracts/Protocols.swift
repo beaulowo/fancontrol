@@ -12,7 +12,8 @@ public protocol FanControlServiceProtocol: AnyObject {
     func selectPreset(_ presetID: UUID)
     func savePreset(_ preset: FanPreset)
     func deletePreset(_ presetID: UUID)
-    func duplicatePreset(_ presetID: UUID) -> FanPreset?
+    /// 기본 프리셋의 내용을 하나뿐인 사용자 설정에 옮겨 적는다. 사용자 설정이 있으면 덮어쓴다.
+    func copyIntoCustomPreset(_ presetID: UUID) -> FanPreset?
     func updateFanMode(fanIndex: Int?, mode: FanControlMode)
     func updateAutomation(_ automation: AutomationConfig)
     func updateSafety(_ safety: SafetyConfig)

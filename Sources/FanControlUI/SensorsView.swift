@@ -104,7 +104,9 @@ struct SensorsView: View {
                 TableColumn("추이") { sensor in
                     Sparkline(
                         values: viewModel.series(for: sensor.id),
-                        tint: sensor.kind == .power ? .yellow : ThermalLevel(celsius: sensor.value).color
+                        tint: sensor.kind == .power ? .yellow : ThermalLevel(celsius: sensor.value).color,
+                        // 온도는 10°C, 전력은 5 W보다 좁게 확대하지 않는다.
+                        minimumSpan: sensor.kind == .power ? 5 : 10
                     )
                     .frame(height: 26)
                     .padding(.leading, 12)

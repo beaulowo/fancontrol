@@ -14,6 +14,29 @@ private struct ChartPoint: Identifiable {
     let date: Date
     let value: Double
     let series: String
+    /// 색을 정하는 계열 이름. 팬의 목표 선은 선은 따로 긋되 색은 그 팬과 같게 한다.
+    var colorKey: String? = nil
+}
+
+/// 차트 계열 색. 온도 선은 온도 상태 색(청록·주황·빨강)과 겹치지 않으면서
+/// 라이트·다크 모두 색각 이상 구분 검사를 통과한 한 쌍을 쓴다.
+enum SeriesColor {
+    static let cpu = dynamic(light: 0xE0569B, dark: 0xE24D8B)
+    static let gpu = dynamic(light: 0x6A4CE2, dark: 0x9887EF)
+    static let fans: [Color] = [.blue, .teal, .indigo, .cyan]
+
+    static func fan(at index: Int) -> Color { fans[index % fans.count] }
+
+    private static func dynamic(light: UInt32, dark: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let hex = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(
+                srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+                green: CGFloat((hex >> 8) & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255,
+                alpha: 1)
+        })
+    }
 }
 
 struct TimelineCard: View {
@@ -31,7 +54,7 @@ struct TimelineCard: View {
         let samples = windowedSamples(domain: domain)
         let unit = viewModel.preferences.temperatureUnit
         let tempPoints = temperaturePoints(samples, unit: unit)
-        let rpmPoints = rpmPoints(samples)
+        let (rpmPoints, targetPoints) = rpmPoints(samples)
         let fanNames = viewModel.fans.map(\.name)
         let readout = selectedSample(in: samples) ?? viewModel.history.last
         let isFilling = span < window.seconds - 1
@@ -77,7 +100,7 @@ struct TimelineCard: View {
                 }
                 .chartForegroundStyleScale(
                     domain: [Self.cpuSeries, Self.gpuSeries],
-                    range: [Color.orange, Color.purple]
+                    range: [SeriesColor.cpu, SeriesColor.gpu]
                 )
                 .chartYScale(domain: tempYDomain(points: tempPoints, unit: unit))
                 .chartYAxisLabel(unit.symbol)
@@ -92,16 +115,18 @@ struct TimelineCard: View {
                 .chartOverlay { proxy in scrubOverlay(proxy) }
 
                 Chart {
-                    ForEach(rpmPoints) { p in
-                        AreaMark(
+                    // 목표는 같은 팬 색의 점선으로 실제 선 아래에 깔아, 두 값이 같으면 실제 선만 보이게 한다.
+                    ForEach(targetPoints) { p in
+                        LineMark(
                             x: .value("시간", p.date),
-                            yStart: .value("RPM", 0),
-                            yEnd: .value("RPM", p.value),
+                            y: .value("RPM", p.value),
                             series: .value("팬", p.series)
                         )
-                        .foregroundStyle(by: .value("팬", p.series))
-                        .opacity(0.12)
-                        .interpolationMethod(.monotone)
+                        .foregroundStyle(by: .value("팬", p.colorKey ?? p.series))
+                        .opacity(0.8)
+                        .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                    }
+                    ForEach(rpmPoints) { p in
                         LineMark(
                             x: .value("시간", p.date),
                             y: .value("RPM", p.value),
@@ -119,9 +144,9 @@ struct TimelineCard: View {
                 }
                 .chartForegroundStyleScale(
                     domain: fanNames,
-                    range: Array([Color.blue, Color.teal, Color.indigo, Color.cyan].prefix(max(fanNames.count, 1)))
+                    range: fanNames.indices.map(SeriesColor.fan(at:))
                 )
-                .chartYScale(domain: rpmYDomain(points: rpmPoints))
+                .chartYScale(domain: rpmYDomain(points: rpmPoints + targetPoints))
                 .chartYAxisLabel("RPM")
                 .chartYAxis { alignedYAxis }
                 .chartXScale(domain: domain)
@@ -209,22 +234,27 @@ struct TimelineCard: View {
             guard let group = buckets[key], let last = group.last else { return nil }
             let cpuValues = group.compactMap(\.cpuMaxTempC)
             let gpuValues = group.compactMap(\.gpuMaxTempC)
-            var fanTotals = [Int: (sum: Double, count: Int)]()
-            for sample in group {
-                for (fanID, rpm) in sample.fanRPMs {
-                    let prev = fanTotals[fanID] ?? (0, 0)
-                    fanTotals[fanID] = (prev.sum + rpm, prev.count + 1)
-                }
-            }
-            let avgRPMs = fanTotals.mapValues { $0.sum / Double($0.count) }
             return TelemetrySample(
                 id: last.id,
                 timestamp: last.timestamp,
-                fanRPMs: avgRPMs,
+                fanRPMs: Self.averages(group.map(\.fanRPMs)),
+                fanTargetRPMs: Self.averages(group.map(\.fanTargetRPMs)),
                 cpuMaxTempC: cpuValues.isEmpty ? nil : cpuValues.reduce(0, +) / Double(cpuValues.count),
                 gpuMaxTempC: gpuValues.isEmpty ? nil : gpuValues.reduce(0, +) / Double(gpuValues.count)
             )
         }
+    }
+
+    /// 팬별 값의 평균.
+    private static func averages(_ values: [[Int: Double]]) -> [Int: Double] {
+        var totals = [Int: (sum: Double, count: Int)]()
+        for perFan in values {
+            for (fanID, value) in perFan {
+                let prev = totals[fanID] ?? (0, 0)
+                totals[fanID] = (prev.sum + value, prev.count + 1)
+            }
+        }
+        return totals.mapValues { $0.sum / Double($0.count) }
     }
 
     private func temperaturePoints(_ samples: [TelemetrySample], unit: TemperatureUnit) -> [ChartPoint] {
@@ -289,18 +319,26 @@ struct TimelineCard: View {
         return 0.0...ceiling
     }
 
-    private func rpmPoints(_ samples: [TelemetrySample]) -> [ChartPoint] {
+    /// 팬별 실제 속도와 목표 속도. 목표 선은 계열을 따로 두되 색은 같은 팬을 따른다.
+    private func rpmPoints(_ samples: [TelemetrySample]) -> (actual: [ChartPoint], target: [ChartPoint]) {
         let fans = viewModel.fans
-        var points: [ChartPoint] = []
-        points.reserveCapacity(samples.count * fans.count)
+        var actual: [ChartPoint] = []
+        var target: [ChartPoint] = []
+        actual.reserveCapacity(samples.count * fans.count)
+        target.reserveCapacity(samples.count * fans.count)
         for s in samples {
             for fan in fans {
                 if let v = s.fanRPMs[fan.id] {
-                    points.append(ChartPoint(id: "f\(fan.id)\(s.id)", date: s.timestamp, value: v, series: fan.name))
+                    actual.append(ChartPoint(id: "f\(fan.id)\(s.id)", date: s.timestamp, value: v, series: fan.name))
+                }
+                if let v = s.fanTargetRPMs[fan.id] {
+                    target.append(ChartPoint(
+                        id: "t\(fan.id)\(s.id)", date: s.timestamp, value: v,
+                        series: "\(fan.name) 목표", colorKey: fan.name))
                 }
             }
         }
-        return points
+        return (actual, target)
     }
 
     private func selectedSample(in samples: [TelemetrySample]) -> TelemetrySample? {
@@ -369,18 +407,32 @@ private struct ReadoutRow: View {
 
     @ViewBuilder
     private var temperatures: some View {
-        LegendValue(color: .orange, title: "CPU 최대", value: viewModel.formatTemperature(sample?.cpuMaxTempC))
-        LegendValue(color: .purple, title: "GPU 최대", value: viewModel.formatTemperature(sample?.gpuMaxTempC))
+        LegendValue(color: SeriesColor.cpu, title: "CPU 최대", value: viewModel.formatTemperature(sample?.cpuMaxTempC))
+        LegendValue(color: SeriesColor.gpu, title: "GPU 최대", value: viewModel.formatTemperature(sample?.gpuMaxTempC))
     }
 
+    @ViewBuilder
     private var fans: some View {
         ForEach(Array(viewModel.fans.enumerated()), id: \.element.id) { index, fan in
             LegendValue(
-                color: [Color.blue, .teal, .indigo, .cyan][index % 4],
+                color: SeriesColor.fan(at: index),
                 title: fan.name,
                 value: "\(Format.rpm(sample?.fanRPMs[fan.id])) RPM"
             )
         }
+        // 점선이 무엇인지 알려 주는 범례. 값은 팬마다 다를 수 있어 붙이지 않는다.
+        HStack(spacing: 6) {
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: 2))
+                path.addLine(to: CGPoint(x: 14, y: 2))
+            }
+            .stroke(Color.secondary, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+            .frame(width: 14, height: 4)
+            Text("목표").foregroundStyle(.secondary)
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("점선은 목표 속도")
     }
 
     private var timeLabel: some View {

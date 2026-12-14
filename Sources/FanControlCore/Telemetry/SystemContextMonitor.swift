@@ -1,5 +1,6 @@
 import AppKit
 import FanControlContracts
+import IOKit
 import IOKit.ps
 
 @MainActor public enum SystemContextMonitor {
@@ -12,6 +13,26 @@ import IOKit.ps
     }
     public static let model = sysctlString("hw.model")
     public static let chip = sysctlString("machdep.cpu.brand_string")
+    /// 사람이 읽는 기기 이름. 예: "MacBook Pro (14형, M5 Pro)".
+    /// 기기 트리에서 읽지 못하면 모델 식별자와 칩 이름을 쓴다.
+    public static let displayName: String = {
+        guard let name = productName() else { return [model, chip].joined(separator: " ") }
+        return name.replacingOccurrences(of: "-inch", with: "형")
+    }()
+
+    private static func productName() -> String? {
+        let entry = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/product")
+        guard entry != IO_OBJECT_NULL else { return nil }
+        defer { IOObjectRelease(entry) }
+        guard
+            let data = IORegistryEntryCreateCFProperty(
+                entry, "product-name" as CFString, kCFAllocatorDefault, 0)?
+                .takeRetainedValue() as? Data
+        else { return nil }
+        let name = String(decoding: data.prefix { $0 != 0 }, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : name
+    }
     public static var power: PowerSourceState {
         let info = IOPSCopyPowerSourcesInfo().takeRetainedValue()
         let source = IOPSGetProvidingPowerSourceType(info).takeUnretainedValue() as String
