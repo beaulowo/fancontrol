@@ -198,6 +198,7 @@ public struct TelemetrySample: Identifiable, Codable, Sendable, Equatable {
 public struct FanPreset: Identifiable, Codable, Sendable, Equatable, Hashable {
     public var id: UUID
     public var name: String
+    public var customDetail: String?
     public var symbolName: String
     public var isBuiltIn: Bool
     public var syncAllFans: Bool

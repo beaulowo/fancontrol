@@ -135,6 +135,11 @@ private struct PresetRow: View {
     let preset: FanPreset
     let requestDelete: () -> Void
 
+    @State private var isRenaming = false
+    @State private var draftName = ""
+
+    private var title: String { preset.isBuiltIn ? preset.name : (preset.customDetail ?? summary) }
+
     var body: some View {
         let active = preset.id == viewModel.activePresetID
 
@@ -153,8 +158,7 @@ private struct PresetRow: View {
             }
             .frame(width: 28, height: 28)
 
-            // 사용자 설정은 구역 제목이 이름을 대신하므로 지금 담긴 동작을 보여 준다.
-            Text(preset.isBuiltIn ? preset.name : summary)
+            Text(title)
                 .lineLimit(1)
 
             Spacer(minLength: 12)
@@ -173,6 +177,10 @@ private struct PresetRow: View {
             Group {
                 if !preset.isBuiltIn {
                     Menu {
+                        Button("이름 변경…") {
+                            draftName = title
+                            isRenaming = true
+                        }
                         Button("삭제…", systemImage: "trash", role: .destructive, action: requestDelete)
                     } label: {
                         Image(systemName: "ellipsis.circle")
@@ -194,7 +202,19 @@ private struct PresetRow: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .frame(width: 28)
-            .accessibilityLabel("\(preset.name) 추가 동작")
+            .accessibilityLabel("\(title) 추가 동작")
+        }
+        .alert("사용자 설정 세부 이름 변경", isPresented: $isRenaming) {
+            TextField("이름", text: $draftName)
+            Button("취소", role: .cancel) {}
+            Button("저장") {
+                var updated = preset
+                let name = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
+                updated.customDetail = name.isEmpty ? nil : name
+                viewModel.savePreset(updated)
+            }
+        } message: {
+            Text("이름을 비우면 현재 팬 설정을 자동으로 표시합니다.")
         }
     }
 

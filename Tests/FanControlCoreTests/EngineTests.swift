@@ -217,11 +217,15 @@ import Testing
     #expect(copied.id == P.quickCustomID && copied.name == P.customName)
     #expect(copied.defaultMode == P.defaultPresets()[1].defaultMode)
 
-    // 아이콘은 사용자가 고른 대로 남고, 다른 프리셋을 복사하면 내용만 바뀐다.
+    // 세부 이름과 아이콘은 사용자가 고른 대로 남고, 다른 프리셋을 복사하면 내용만 바뀐다.
     var renamed = copied
+    renamed.customDetail = "작업용"
     renamed.symbolName = "hammer"
     service.savePreset(renamed)
     let overwritten = try #require(service.copyIntoCustomPreset(P.maxCoolingID))
+    #expect(overwritten.name == P.customName)
+    #expect(overwritten.customDetail == "작업용")
+    #expect(store.load().presets.first { !$0.isBuiltIn } == overwritten)
     #expect(overwritten.symbolName == "hammer")
     #expect(overwritten.defaultMode == .constant(rpm: 7826))
 
