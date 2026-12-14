@@ -88,7 +88,7 @@ public struct FanControlMenuBarPopover: View {
             } accessory: {
                 if let reason = viewModel.snapshot.activeAutomationReason {
                     HStack(spacing: 4) {
-                        Text("자동 전환").foregroundStyle(.primary.opacity(0.75))
+                        Text("자동 전환").foregroundStyle(StatusPill.detailColor)
                         Text(reason).fontWeight(.medium)
                     }
                     .font(.callout)
@@ -152,7 +152,7 @@ public struct FanControlMenuBarPopover: View {
             Spacer()
             Label {
                 HStack(spacing: 4) {
-                    Text("열 부하").foregroundStyle(.primary.opacity(0.75))
+                    Text("열 부하").foregroundStyle(StatusPill.detailColor)
                     Text(snapshot.thermalPressure.localizedTitle)
                 }
             } icon: {
@@ -351,19 +351,14 @@ private struct PresetTileSurface: ViewModifier {
 }
 
 private struct PopoverFanRow: View {
-    @Environment(\.colorScheme) private var colorScheme
     let fan: FanSnapshot
     let isControlLive: Bool
 
     var body: some View {
         let tint: Color = fan.isOverriddenByEmergency ? .red : .accentColor
-        let iconColor: Color = colorScheme == .dark ? .white : .black
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                SpinningFan(
-                    rpm: fan.actualRPM, maxRPM: fan.maxRPM, size: 16,
-                    tint: fan.isOverriddenByEmergency ? .red : iconColor.opacity(0.85)
-                )
+                SpinningFan(fan: fan, size: 16)
                 Text(fan.name)
                 Spacer()
                 Text(fan.actualRPM > 0 ? "\(Format.rpm(fan.actualRPM)) RPM" : "정지")

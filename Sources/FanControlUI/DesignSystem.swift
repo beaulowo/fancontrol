@@ -179,6 +179,8 @@ struct PillForeground: ViewModifier {
 }
 
 struct StatusPill: View {
+    static let detailColor = Color.primary.opacity(0.75)
+
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let symbol: String
     let title: String
@@ -193,7 +195,7 @@ struct StatusPill: View {
                 .foregroundStyle(tint)
                 .imageScale(.medium)
             if let detail {
-                Text(detail).foregroundStyle(.secondary)
+                Text(detail).foregroundStyle(Self.detailColor)
             }
             Text(title).fontWeight(.medium)
         }
@@ -234,12 +236,14 @@ struct ThermalBadge: View {
 /// CoreAnimation 레이어로 회전해 60Hz SwiftUI 뷰 그래프 재평가를 일으키지 않는다.
 struct SpinningFan: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let rpm: Double
-    var maxRPM: Double = 7800
-    var size: CGFloat = 28
-    var tint: Color = .accentColor
+    @Environment(\.colorScheme) private var colorScheme
+    let fan: FanSnapshot
+    let size: CGFloat
 
     var body: some View {
+        let rpm = fan.actualRPM
+        let iconColor: Color = colorScheme == .dark ? .white : .black
+        let tint: Color = fan.isOverriddenByEmergency ? .red : iconColor.opacity(0.85)
         let paused = reduceMotion || rpm <= 0
         let speedRevPerSec: Float = paused ? 0 : Float(degreesPerSecond / 360.0)
         SpinningFanRepresentable(
@@ -254,7 +258,7 @@ struct SpinningFan: View {
 
     private var degreesPerSecond: Double {
         // 최대 RPM에서 초당 약 2바퀴. 실제 회전 속도를 흉내 내지 않고 상대 속도만 전달한다.
-        let ratio = max(0, min(1.2, rpm / max(maxRPM, 1)))
+        let ratio = max(0, min(1.2, fan.actualRPM / max(fan.maxRPM, 1)))
         return 120 + ratio * 600
     }
 }

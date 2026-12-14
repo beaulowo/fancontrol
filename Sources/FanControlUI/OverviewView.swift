@@ -372,7 +372,7 @@ struct FanCard: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .center, spacing: 12) {
-                    SpinningFan(rpm: fan.actualRPM, maxRPM: fan.maxRPM, size: 26, tint: tint)
+                    SpinningFan(fan: fan, size: 26)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(fan.name).font(.headline)
                         Text(modeSummary).foregroundStyle(.secondary).lineLimit(1)
