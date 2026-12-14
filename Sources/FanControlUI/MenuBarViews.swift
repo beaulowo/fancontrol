@@ -351,14 +351,19 @@ private struct PresetTileSurface: ViewModifier {
 }
 
 private struct PopoverFanRow: View {
+    @Environment(\.colorScheme) private var colorScheme
     let fan: FanSnapshot
     let isControlLive: Bool
 
     var body: some View {
         let tint: Color = fan.isOverriddenByEmergency ? .red : .accentColor
+        let iconColor: Color = colorScheme == .dark ? .white : .black
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                SpinningFan(rpm: fan.actualRPM, maxRPM: fan.maxRPM, size: 16, tint: tint)
+                SpinningFan(
+                    rpm: fan.actualRPM, maxRPM: fan.maxRPM, size: 16,
+                    tint: fan.isOverriddenByEmergency ? .red : iconColor.opacity(0.85)
+                )
                 Text(fan.name)
                 Spacer()
                 Text(fan.actualRPM > 0 ? "\(Format.rpm(fan.actualRPM)) RPM" : "정지")
