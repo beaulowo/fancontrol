@@ -5,6 +5,10 @@ public struct SensorAggregator {
     private var ranges = [String: ClosedRange<Double>]()
     public init() {}
 
+    /// 위치를 짐작할 수 있는 키에만 이름을 붙인다. Apple Silicon 키는 공개 자료가 없어 '추정'으로 표시한다.
+    /// TS0P는 인텔 맥의 팜레스트 키(Ts0P)와 이름이 같고 값이 피부 표면 온도 범위라 팜레스트로 본다.
+    private static let knownNames = ["TS0P": "팜레스트 (추정)"]
+
     private func category(_ name: String) -> SensorCategory {
         let lower = name.lowercased()
         if name.hasPrefix("TB") || lower.contains("battery") { return .battery }
@@ -30,8 +34,8 @@ public struct SensorAggregator {
                 } else if value > 0 && value < 130 {
                     sensors.append(
                         SensorReading(
-                            id: source + ":" + key, displayName: key, rawKey: key, category: category(key),
-                            value: value))
+                            id: source + ":" + key, displayName: Self.knownNames[key] ?? key, rawKey: key,
+                            category: category(key), value: value))
                 }
             }
         }
