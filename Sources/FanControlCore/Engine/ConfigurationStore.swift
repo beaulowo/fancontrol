@@ -111,9 +111,7 @@ struct ConfigurationStore {
             Set(automation.appRules.map(\.id)).count == automation.appRules.count,
             (0.1...60).contains(config.preferences.pollIntervalSeconds),
             (1...120).contains(config.safety.watchdogTimeoutSeconds),
-            config.preferences.pollIntervalSeconds < Double(config.safety.watchdogTimeoutSeconds),
-            config.safety.emergencyThresholdC > 0, config.safety.emergencyThresholdC < 130,
-            (0..<config.safety.emergencyThresholdC).contains(config.safety.emergencyRecoveryDeltaC)
+            config.preferences.pollIntervalSeconds < Double(config.safety.watchdogTimeoutSeconds)
         else { throw invalid }
         for preset in config.presets {
             guard !preset.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -121,7 +119,7 @@ struct ConfigurationStore {
             else { throw invalid }
             for mode in [preset.defaultMode] + preset.perFanModes.values {
                 switch mode {
-                case .auto: break
+                case .auto, .adaptive: break
                 case .constant(let rpm): if rpm < 0 { throw invalid }
                 case .sensorCurve(let curve):
                     guard !curve.sensorID.isEmpty, !curve.points.isEmpty, curve.hysteresisC >= 0,

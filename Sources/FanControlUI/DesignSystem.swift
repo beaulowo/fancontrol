@@ -575,8 +575,6 @@ struct CommittingSlider<Label: View>: View {
     let range: ClosedRange<Double>
     var step: Double = 1
     let commit: (Double) -> Void
-    /// 라벨을 슬라이더 위(.vertical) 또는 오른쪽(.horizontal)에 둔다.
-    var labelAxis: Axis = .vertical
     /// 보이는 라벨이 값뿐일 때 VoiceOver가 읽을 이름.
     var accessibilityTitle: String? = nil
     @ViewBuilder var label: (Double) -> Label
@@ -585,17 +583,9 @@ struct CommittingSlider<Label: View>: View {
 
     var body: some View {
         let current = draft ?? value
-        switch labelAxis {
-        case .vertical:
-            VStack(alignment: .leading, spacing: 6) {
-                label(current)
-                slider
-            }
-        case .horizontal:
-            HStack(spacing: 10) {
-                slider
-                label(current)
-            }
+        VStack(alignment: .leading, spacing: 6) {
+            label(current)
+            slider
         }
     }
 

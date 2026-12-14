@@ -3,7 +3,7 @@ import FanControlContracts
 
 #Preview("개요") {
     NavigationStack {
-        OverviewView(viewModel: FanControlViewModel(service: PreviewMockService()), showCurves: {})
+        OverviewView(viewModel: FanControlViewModel(service: PreviewMockService()))
     }
     .frame(width: 870, height: 900)
 }
@@ -12,13 +12,13 @@ import FanControlContracts
     let service = PreviewMockService()
     let viewModel = FanControlViewModel(service: service)
     return NavigationStack {
-        OverviewView(viewModel: viewModel, showCurves: {})
+        OverviewView(viewModel: viewModel)
     }
     .frame(width: 870, height: 900)
     .task { try? await service.unregisterHelper() }
 }
 
-#Preview("팬 & 커브") {
+#Preview("사용자 설정") {
     let service = PreviewMockService()
     service.selectPreset(BuiltInPresets.balancedID)
     return NavigationStack {

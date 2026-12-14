@@ -29,12 +29,12 @@ import Testing
     #expect(rpm(45, 32) == 2000)
 }
 
-@Test func balancedCurveSmoothsSpikesAndSustainedHeat() throws {
-    let preset = try #require(BuiltInPresets.defaultPresets().first { $0.id == BuiltInPresets.balancedID })
-    guard case .sensorCurve(let curve) = preset.defaultMode else {
-        Issue.record("Expected a balanced sensor curve")
-        return
-    }
+@Test func customCurveSmoothsSpikesAndSustainedHeat() throws {
+    let curve = FanCurve(
+        sensorID: "virtual:cpu_max",
+        points: [CurvePoint(temperatureC: 50, rpm: 2350), CurvePoint(temperatureC: 68, rpm: 2650),
+                 CurvePoint(temperatureC: 78, rpm: 3900), CurvePoint(temperatureC: 86, rpm: 5600)],
+        hysteresisC: 3, maxRampRPMPerSecond: 220)
     let fan = FanSnapshot(id: 0, name: "fan", actualRPM: 0, targetRPM: 0, minRPM: 2317, maxRPM: 7826)
     var evaluator = CurveEvaluator()
     func rpm(_ temperature: Double, _ now: Double) throws -> Double {
@@ -62,17 +62,59 @@ import Testing
     #expect(try rpm(86, 50) > 5599)
 }
 
-@Test func emergencyRecovery() {
-    var controller = EmergencyController()
-    var safety = SafetyConfig()
-    func active(_ peak: Double?) -> Bool { controller.update(peak: peak, safety: safety) }
-    #expect(!active(94))
-    #expect(active(95))
-    #expect(active(nil))
-    #expect(active(91))
-    #expect(!active(90))
-    safety.emergencyOverrideEnabled = false
-    #expect(!active(99))
+@Test func customProtectionUsesBothChipsAndRespectsAuto() throws {
+    var config = AppConfiguration.defaultConfiguration()
+    var custom = BuiltInPresets.newCustomPreset()
+    custom.defaultMode = .sensorCurve(FanCurve(
+        sensorID: "virtual:battery_max",
+        points: [CurvePoint(temperatureC: 40, rpm: 2400), CurvePoint(temperatureC: 55, rpm: 7000)],
+        allowZeroRPMBelowFirstPoint: true))
+    config.presets.append(custom)
+    let fan = FanSnapshot(id: 0, name: "fan", actualRPM: 0, targetRPM: 0, minRPM: 2317, maxRPM: 7826)
+    var snapshot = SystemSnapshot(fans: [fan], sensors: [
+        SensorReading(id: "virtual:cpu_max", displayName: "CPU", category: .virtual, value: 50),
+        SensorReading(id: "virtual:gpu_max", displayName: "GPU", category: .virtual, value: 50),
+        SensorReading(id: "virtual:battery_max", displayName: "Battery", category: .virtual, value: 30)
+    ], activePresetID: custom.id)
+    var planner = FanControlPlanner()
+    func target(_ time: Double) -> Double? {
+        planner.compute(&snapshot, configuration: config, now: time)
+        return snapshot.fans[0].computedTargetRPM
+    }
+    #expect(target(0) == 0)
+    snapshot.sensors[0].value = 100
+    #expect(target(1) == 0)
+    #expect(try #require(target(70)).rounded() == 6252)
+    #expect(!snapshot.fans[0].isOverriddenByEmergency)
+    snapshot.sensors[0].value = 50
+    snapshot.sensors[1].value = 94
+    #expect(target(140) == 5071.5)
+    snapshot.sensors[2].value = 56
+    #expect(target(210) == 7000)
+    snapshot.sensors.removeFirst()
+    #expect(target(211) == nil)
+    #expect(snapshot.fans[0].appliedMode == .auto)
+    snapshot.thermalPressure = .critical
+    #expect(target(212) == fan.maxRPM)
+    #expect(snapshot.fans[0].isOverriddenByEmergency)
+    snapshot.activePresetID = BuiltInPresets.autoID
+    #expect(target(213) == nil)
+    #expect(!snapshot.fans[0].isOverriddenByEmergency)
+}
+
+@Test func legacyEmergencySettingsAreIgnored() throws {
+    let store = ConfigurationStore()
+    let config = AppConfiguration.defaultConfiguration()
+    let data = try store.encode(config)
+    var legacy = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    var safety = try #require(legacy["safety"] as? [String: Any])
+    safety["emergencyOverrideEnabled"] = true
+    safety["emergencyThresholdC"] = 85
+    safety["emergencyRecoveryDeltaC"] = 5
+    legacy["safety"] = safety
+    let loaded = try store.decode(JSONSerialization.data(withJSONObject: legacy))
+    #expect(loaded == config)
+    #expect(!String(decoding: try store.encode(loaded), as: UTF8.self).contains("emergency"))
 }
 
 @Test func watchdogTimeout() {
@@ -261,19 +303,26 @@ import Testing
             FanSnapshot(
                 id: $0, name: "fan", actualRPM: 0, targetRPM: 0, minRPM: 2000, maxRPM: Double(7000 + $0))
         },
-        sensors: [SensorReading(id: "virtual:cpu_max", displayName: "cpu", category: .virtual, value: 68)],
+        sensors: ["virtual:cpu_max", "virtual:cpu_avg", "virtual:gpu_max"].map {
+            SensorReading(id: $0, displayName: $0, category: .virtual, value: 52)
+        },
         activePresetID: config.selectedPresetID)
-    planner.compute(&snapshot, configuration: config, peak: 68, now: 0)
+    planner.compute(&snapshot, configuration: config, now: 0)
     #expect(!snapshot.isControlLive)
-    #expect(snapshot.fans.map(\.computedTargetRPM) == [2650, 2650])
-    planner.compute(&snapshot, configuration: config, peak: 95, now: 1)
+    #expect(snapshot.fans.map(\.computedTargetRPM) == [2000, 2000])
+    var calibrated = FanControlPlanner(model: "Mac17,9")
+    calibrated.compute(&snapshot, configuration: config, now: 0)
+    #expect(snapshot.fans.map(\.computedTargetRPM) == [2000, 2160])
+    snapshot.thermalPressure = .serious
+    planner.compute(&snapshot, configuration: config, now: 1)
     #expect(snapshot.fans.map(\.computedTargetRPM) == [7000, 7001])
-    planner.compute(&snapshot, configuration: config, peak: 91, now: 2)
+    planner.compute(&snapshot, configuration: config, now: 2)
     #expect(snapshot.fans.allSatisfy { $0.isOverriddenByEmergency })
-    planner.compute(&snapshot, configuration: config, peak: 90, now: 3)
-    #expect(snapshot.fans.map(\.computedTargetRPM) == [2650, 2650])
+    snapshot.thermalPressure = .fair
+    planner.compute(&snapshot, configuration: config, now: 3)
+    #expect(snapshot.fans.map(\.computedTargetRPM) == [6965, 6966])
     snapshot.sensors = []
-    planner.compute(&snapshot, configuration: config, peak: 75, now: 4)
+    planner.compute(&snapshot, configuration: config, now: 4)
     #expect(snapshot.fans.allSatisfy { $0.appliedMode == .auto && $0.computedTargetRPM == nil })
 }
 
@@ -326,7 +375,7 @@ import Testing
     expected.automation = AutomationConfig(
         isEnabled: true, acPowerPresetID: BuiltInPresets.balancedID, batteryPresetID: BuiltInPresets.autoID,
         appRules: [AppPresetRule(bundleIdentifier: "test", appName: "Test", presetID: custom.id)])
-    expected.safety.emergencyThresholdC = 92
+    expected.safety.watchdogTimeoutSeconds = 18
     expected.preferences.temperatureUnit = .fahrenheit
 
     var old = expected
@@ -440,4 +489,68 @@ import Testing
     #expect(cleaned.selectedPresetID == BuiltInPresets.autoID)
     #expect(cleaned.automation.acPowerPresetID == BuiltInPresets.autoID)
     #expect(cleaned.automation.appRules.first?.presetID == realCustomID)
+}
+
+@Test func emergencyLogTracksActualSensorsAndRecovery() throws {
+    let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    var log = EmergencyLog(directory: dir)
+    var planner = FanControlPlanner()
+    let config = AppConfiguration.defaultConfiguration()
+    var aggregator = SensorAggregator()
+    let fan = FanSnapshot(id: 0, name: "팬", actualRPM: 2500, targetRPM: 2500, minRPM: 2300, maxRPM: 7826)
+    for (i, temp) in [94.0, 95, 98, 91, 90, 89].enumerated() {
+        let sensors = aggregator.aggregate(smc: ["TC0P": temp, "TB0T": 32, "PSTR": 110], hid: [:])
+        var sample = SystemSnapshot(timestamp: Date(timeIntervalSince1970: Double(i)), fans: [fan], sensors: sensors)
+        sample.activePresetID = BuiltInPresets.maxCoolingID
+        sample.thermalPressure = (1...3).contains(i) ? .serious : .fair
+        planner.compute(&sample, configuration: config, now: Double(i))
+        log.record(sample)
+    }
+    log.flush()
+    let data = try Data(contentsOf: dir.appending(path: "emergency.jsonl"))
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    let rows = try data.split(separator: 10).map { try decoder.decode(EmergencyLog.Entry.self, from: $0) }
+    #expect(rows.map(\.event) == ["start", "sample", "sample", "end"])
+    #expect(rows.first?.sensorID == "smc:temp:TC0P")
+    #expect(rows.first?.batteryC == 32)
+    #expect(rows.first?.actualRPM[0] == 2500)
+    #expect(rows.first?.targetRPM[0] == 7826)
+    #expect(rows.last?.peakC == 98)
+    #expect(rows.last?.elapsedSeconds == 3)
+}
+
+@Test func adaptiveProfilesRespondToSustainedGPUHeat() throws {
+    let fan = FanSnapshot(id: 0, name: "fan", actualRPM: 0, targetRPM: 0, minRPM: 2317, maxRPM: 7826)
+    let config = AppConfiguration.defaultConfiguration()
+    var sustained = [Double]()
+    for id in [BuiltInPresets.silentID, BuiltInPresets.balancedID, BuiltInPresets.performanceID] {
+        var planner = FanControlPlanner()
+        var snapshot = SystemSnapshot(fans: [fan], sensors: [
+            SensorReading(id: "virtual:cpu_max", displayName: "cpu", category: .virtual, value: 50),
+            SensorReading(id: "virtual:cpu_avg", displayName: "avg", category: .virtual, value: 45),
+            SensorReading(id: "virtual:gpu_max", displayName: "gpu", category: .virtual, value: 45),
+            SensorReading(id: "smc:power:PSTR", displayName: "W", category: .power, kind: .power, value: 10)
+        ], activePresetID: id)
+        func target(_ time: Int) throws -> Double {
+            planner.compute(&snapshot, configuration: config, now: Double(time))
+            return try #require(snapshot.fans[0].computedTargetRPM)
+        }
+        #expect(try target(0) == fan.minRPM)
+        snapshot.sensors[2].value = 85
+        snapshot.sensors[3].value = 60
+        #expect(try target(1) < fan.minRPM + 75)
+        for t in 2..<120 { _ = try target(t) }
+        sustained.append(try target(120))
+        snapshot.thermalPressure = .serious
+        #expect(try target(121) == fan.maxRPM)
+        snapshot.thermalPressure = .nominal
+        snapshot.sensors[2].value = .nan
+        planner.compute(&snapshot, configuration: config, now: 122)
+        #expect(snapshot.fans[0].appliedMode == .auto)
+        #expect(snapshot.fans[0].computedTargetRPM == nil)
+    }
+    #expect(sustained[0] > 3500)
+    #expect(sustained[0] < sustained[1] && sustained[1] < sustained[2])
 }

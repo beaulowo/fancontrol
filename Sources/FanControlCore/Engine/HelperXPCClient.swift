@@ -124,8 +124,8 @@ final class ReplyGate: Sendable {
         try await request { service, reply in
             service.sendHeartbeat(
                 watchdogTimeoutSeconds: safety.watchdogTimeoutSeconds, peakTempC: peak,
-                emergencyThresholdC: safety.emergencyThresholdC,
-                emergencyEnabled: safety.emergencyOverrideEnabled
+                // 설치된 이전 도우미와의 XPC 호환성을 유지한다. 보호 판정은 앱에서 처리한다.
+                emergencyThresholdC: 0, emergencyEnabled: false
             ) { ok, _, error in reply(ok, error) }
         }
     }

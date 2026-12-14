@@ -86,11 +86,6 @@ public final class FanControlViewModel {
         configuration.preferences.pinnedSensorIDs.contains(sensorID)
     }
 
-    /// 지정한 팬에 현재 프리셋이 적용하는 모드.
-    public func presetMode(forFan fanIndex: Int) -> FanControlMode {
-        activePreset?.mode(forFan: fanIndex) ?? .auto
-    }
-
     // MARK: - 표시 형식
 
     public func formatTemperature(_ celsius: Double?) -> String {
@@ -124,44 +119,33 @@ public final class FanControlViewModel {
         noteCustomChange(from: previous, created: "사용자 설정에 복사했습니다")
     }
 
-    /// 대시보드와 커브 편집기에서 쓰는 모드 변경. 동기화 중이면 모든 팬에 적용한다.
-    /// 기본 프리셋을 고치면 서비스가 사용자 설정에 옮겨 적는다.
-    public func setMode(_ mode: FanControlMode, forFan fanIndex: Int?) {
-        let target: Int? = (activePreset?.syncAllFans ?? true) ? nil : fanIndex
-        // 이미 그 값이면 아무것도 바꾸지 않는다. 선택된 칸을 다시 누르거나 슬라이더를 제자리에 놓아도
-        // 기본 프리셋이 사용자 설정에 복사되어 덮어쓰지 않게 한다.
-        if let preset = activePreset {
-            let current = target.map { preset.mode(forFan: $0) } ?? preset.defaultMode
-            if current == mode { return }
-        }
+    /// 편집 대상은 항상 사용자 설정이다. 기본 프리셋이 작동 중이면 전환하지 않는다.
+    func saveCurve(_ curve: FanCurve, forFan id: Int) {
+        var preset = customPreset ?? BuiltInPresets.newCustomPreset()
         let previous = customSlotState
-        let editsBuiltIn = activePreset?.isBuiltIn == true
-        service.updateFanMode(fanIndex: target, mode: mode)
-        if editsBuiltIn { noteCustomChange(from: previous, created: "사용자 설정에 저장했습니다") }
+        let old = preset.mode(forFan: id)
+        if preset.syncAllFans {
+            preset.defaultMode = .sensorCurve(curve)
+            preset.perFanModes = [:]
+        } else {
+            preset.perFanModes[id] = .sensorCurve(curve)
+        }
+        service.savePreset(preset)
+        if case .sensorCurve = old { return }
+        noteCustomChange(from: previous, created: "사용자 커브를 저장했습니다")
     }
 
-    /// 모든 팬 동기화 전환. 기본 프리셋은 그대로 두고 사용자 설정에 옮겨 적은 뒤 바꾼다.
-    public func setSyncAllFans(_ sync: Bool) {
-        guard var preset = activePreset, preset.syncAllFans != sync else { return }
-        let previous = customSlotState
-        let editsBuiltIn = preset.isBuiltIn
-        if editsBuiltIn {
-            var custom = customPreset ?? BuiltInPresets.newCustomPreset()
-            custom.defaultMode = preset.defaultMode
-            custom.perFanModes = preset.perFanModes
-            preset = custom
-        }
-        if !sync {
-            for fan in snapshot.fans where preset.perFanModes[fan.id] == nil {
+    func setSyncAllFans(_ sync: Bool, reference: Int) {
+        guard var preset = customPreset, preset.syncAllFans != sync else { return }
+        if sync {
+            preset.defaultMode = preset.mode(forFan: reference)
+        } else {
+            for fan in fans where preset.perFanModes[fan.id] == nil {
                 preset.perFanModes[fan.id] = preset.defaultMode
             }
         }
         preset.syncAllFans = sync
         service.savePreset(preset)
-        if preset.id != snapshot.activePresetID {
-            service.selectPreset(preset.id)
-        }
-        if editsBuiltIn { noteCustomChange(from: previous, created: "사용자 설정에 저장했습니다") }
     }
 
     // MARK: - 사용자 설정 되돌리기
@@ -219,25 +203,6 @@ public final class FanControlViewModel {
 
     func dismissCustomNotice(_ id: UUID) {
         if customNotice?.id == id { customNotice = nil }
-    }
-
-    /// 자동 → 고정/커브 전환 시 합리적인 시작값을 채운 모드를 만든다.
-    public func mode(_ kind: ModeKind, startingFrom fan: FanSnapshot) -> FanControlMode {
-        switch kind {
-        case .auto:
-            return .auto
-        case .constant:
-            if case .constant = fan.appliedMode { return fan.appliedMode }
-            let base = max(fan.actualRPM, fan.minRPM)
-            return .constant(rpm: Int(min(base, fan.maxRPM).rounded()))
-        case .curve:
-            if case .sensorCurve = fan.appliedMode { return fan.appliedMode }
-            if case .sensorCurve(let curve) = activePreset?.defaultMode { return .sensorCurve(curve) }
-            if case .sensorCurve(let curve) = preset(BuiltInPresets.balancedID)?.defaultMode {
-                return .sensorCurve(curve)
-            }
-            return .sensorCurve(Self.fallbackCurve)
-        }
     }
 
     public func updateAutomation(_ automation: AutomationConfig) { service.updateAutomation(automation) }
@@ -339,27 +304,4 @@ struct CustomPresetNotice: Identifiable, Equatable {
     let id = UUID()
     let message: String
     let previous: CustomSlotState
-}
-
-/// 팬 모드 세그먼트용 단순 분류.
-public enum ModeKind: String, CaseIterable, Identifiable, Sendable {
-    case auto, constant, curve
-
-    public var id: String { rawValue }
-
-    public var title: String {
-        switch self {
-        case .auto: return "자동"
-        case .constant: return "고정"
-        case .curve: return "커브"
-        }
-    }
-
-    public init(_ mode: FanControlMode) {
-        switch mode {
-        case .auto: self = .auto
-        case .constant: self = .constant
-        case .sensorCurve: self = .curve
-        }
-    }
 }

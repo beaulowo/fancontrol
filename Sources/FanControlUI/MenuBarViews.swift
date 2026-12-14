@@ -168,9 +168,6 @@ public struct FanControlMenuBarPopover: View {
     private var notices: some View {
         let snapshot = viewModel.snapshot
         if snapshot.fans.contains(where: \.isOverriddenByEmergency) {
-            let safety = viewModel.configuration.safety
-            let recovery = viewModel.preferences.temperatureUnit.format(
-                safety.emergencyThresholdC - safety.emergencyRecoveryDeltaC)
             PopoverNotice(
                 symbol: "exclamationmark.triangle.fill",
                 tint: .red,
@@ -178,7 +175,7 @@ public struct FanControlMenuBarPopover: View {
                 isProminent: true
             ) { EmptyView() }
             // 끝나는 조건은 화면에 늘어놓지 않고 포인터를 올렸을 때만 보여 준다.
-            .help("\(recovery) 아래로 내려가면 원래 설정으로 돌아갑니다.")
+            .help("열 부하가 보통 이하로 내려가면 원래 설정으로 돌아갑니다.")
         }
         if !viewModel.helperStatus.isLiveCapable {
             PopoverHelperRow(viewModel: viewModel)

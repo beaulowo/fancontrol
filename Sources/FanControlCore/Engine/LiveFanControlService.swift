@@ -34,7 +34,8 @@ private actor TelemetryReader {
     private let helper = HelperXPCClient()
     private let reader = TelemetryReader()
     private var buffer = TelemetryHistoryBuffer()
-    private var planner = FanControlPlanner()
+    private var emergencyLog: EmergencyLog
+    private var planner = FanControlPlanner(model: SystemContextMonitor.model)
     private var arbiter = PresetArbiter()
     private var polling: Task<Void, Never>?
     private var sent = [Int: Double]()
@@ -47,6 +48,7 @@ private actor TelemetryReader {
 
     init(store: ConfigurationStore) {
         self.store = store
+        emergencyLog = EmergencyLog(directory: store.url.deletingLastPathComponent())
         configuration = store.load()
         configuration.preferences.launchAtLogin = helper.loginEnabled
         let initialHelperStatus = helper.status
@@ -91,9 +93,11 @@ private actor TelemetryReader {
         polling?.cancel()
         await polling?.value
         polling = nil
+        emergencyLog.record(currentSnapshot, stopping: true)
         if configuration.safety.restoreAutoOnQuit && (currentSnapshot.isControlLive || !sent.isEmpty) {
             await restore()
         }
+        emergencyLog.flush()
     }
 
     private func automationDecision(
@@ -104,11 +108,11 @@ private actor TelemetryReader {
             config, running: apps, lowPower: snapshot.isLowPowerMode, power: snapshot.powerSource)
     }
 
-    private func plan(_ snapshot: inout SystemSnapshot, peak: Double?) {
+    private func plan(_ snapshot: inout SystemSnapshot) {
         (snapshot.activePresetID, snapshot.activeAutomationReason) = arbiter.resolve(
             automationDecision(configuration, context: snapshot), selected: configuration.selectedPresetID)
         planner.compute(
-            &snapshot, configuration: configuration, peak: peak, now: ProcessInfo.processInfo.systemUptime
+            &snapshot, configuration: configuration, now: ProcessInfo.processInfo.systemUptime
         )
     }
 
@@ -139,7 +143,7 @@ private actor TelemetryReader {
         configuration = config
         var preview = currentSnapshot
         preview.lastControlError = nil
-        plan(&preview, peak: preview.sensors.first { $0.id == "virtual:peak_temp" }?.value)
+        plan(&preview)
         currentSnapshot = preview
     }
 
@@ -164,7 +168,8 @@ private actor TelemetryReader {
                 snapshot.helperStatus.isLiveCapable && snapshot.conflictingApps.isEmpty
             let values = Dictionary(uniqueKeysWithValues: snapshot.sensors.map { ($0.id, $0.value) })
             let peak = values["virtual:peak_temp"]
-            plan(&snapshot, peak: peak)
+            plan(&snapshot)
+            emergencyLog.record(snapshot)
             currentSnapshot = snapshot
             buffer.append(
                 TelemetrySample(

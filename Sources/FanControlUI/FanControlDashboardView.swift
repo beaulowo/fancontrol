@@ -9,7 +9,7 @@ enum DashboardSection: String, CaseIterable, Identifiable, Hashable {
     var title: String {
         switch self {
         case .overview: return "개요"
-        case .curves: return "팬 & 커브"
+        case .curves: return BuiltInPresets.customName
         case .sensors: return "센서"
         case .presets: return "프리셋 & 자동화"
         case .settings: return "설정"
@@ -97,7 +97,7 @@ public struct FanControlDashboardView: View {
     @ViewBuilder
     private var detail: some View {
         switch section {
-        case .overview: OverviewView(viewModel: viewModel, showCurves: { section = .curves })
+        case .overview: OverviewView(viewModel: viewModel)
         case .curves: CurveSectionView(viewModel: viewModel)
         case .sensors: SensorsView(viewModel: viewModel)
         case .presets: PresetsView(viewModel: viewModel)

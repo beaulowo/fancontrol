@@ -26,7 +26,7 @@ struct PresetsView: View {
                 if let custom = viewModel.customPreset {
                     PresetRow(viewModel: viewModel, preset: custom, requestReset: { pendingReset = custom })
                 } else {
-                    Text("기본 프리셋을 고치거나 복사하면 여기에 저장됩니다.")
+                    Text("사이드바의 ‘사용자 설정’에서 커브를 만들거나 기본 프리셋을 복사하세요.")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -240,6 +240,7 @@ private struct PresetRow: View {
         guard preset.syncAllFans else { return "팬마다 따로 설정" }
         switch preset.defaultMode {
         case .auto: return "시스템 자동 제어"
+        case .adaptive(let profile): return "\(profile.title) 적응형 제어"
         case .constant(let rpm): return "고정 속도 \(Format.rpm(Double(rpm))) RPM"
         case .sensorCurve(let curve):
             return "\(viewModel.sensor(curve.sensorID)?.displayName ?? "센서") 기준 커브"

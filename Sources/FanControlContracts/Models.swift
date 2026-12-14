@@ -1,8 +1,21 @@
 import Foundation
 
+public enum AdaptiveProfile: String, Codable, Sendable, Hashable {
+    case silent, balanced, performance
+
+    public var title: String {
+        switch self {
+        case .silent: return "조용함"
+        case .balanced: return "균형"
+        case .performance: return "성능"
+        }
+    }
+}
+
 public enum FanControlMode: Codable, Sendable, Equatable, Hashable {
     case auto
     case constant(rpm: Int)
+    case adaptive(AdaptiveProfile)
     case sensorCurve(FanCurve)
 }
 
@@ -319,22 +332,13 @@ public struct AutomationConfig: Codable, Sendable, Equatable, Hashable {
 }
 
 public struct SafetyConfig: Codable, Sendable, Equatable, Hashable {
-    public var emergencyOverrideEnabled: Bool
-    public var emergencyThresholdC: Double
-    public var emergencyRecoveryDeltaC: Double
     public var restoreAutoOnQuit: Bool
     public var watchdogTimeoutSeconds: Int
 
     public init(
-        emergencyOverrideEnabled: Bool = true,
-        emergencyThresholdC: Double = 95.0,
-        emergencyRecoveryDeltaC: Double = 5.0,
         restoreAutoOnQuit: Bool = true,
         watchdogTimeoutSeconds: Int = 12
     ) {
-        self.emergencyOverrideEnabled = emergencyOverrideEnabled
-        self.emergencyThresholdC = emergencyThresholdC
-        self.emergencyRecoveryDeltaC = emergencyRecoveryDeltaC
         self.restoreAutoOnQuit = restoreAutoOnQuit
         self.watchdogTimeoutSeconds = watchdogTimeoutSeconds
     }

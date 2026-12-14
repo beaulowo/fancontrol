@@ -6,117 +6,55 @@ struct CurveSectionView: View {
     @State private var selectedFanID: Int = 0
 
     var body: some View {
-        let sync = viewModel.activePreset?.syncAllFans ?? true
+        let custom = viewModel.customPreset
+        let sync = custom?.syncAllFans ?? true
         let fans = viewModel.fans
-        let fan = fans.first { $0.id == selectedFanID } ?? fans.first
+        let fan = sync ? fans.first : (fans.first { $0.id == selectedFanID } ?? fans.first)
 
-        ScrollView {
-            VStack(alignment: .leading, spacing: Metrics.sectionSpacing) {
-                if !viewModel.helperStatus.isLiveCapable {
-                    HelperBanner(viewModel: viewModel)
-                }
+        Form {
+            if !viewModel.helperStatus.isLiveCapable {
+                HelperBanner(viewModel: viewModel)
+            }
 
-                HStack(alignment: .center, spacing: 16) {
-                    CurvePresetMenu(viewModel: viewModel)
-
-                    Spacer(minLength: 12)
-
-                    if !sync, fans.count > 1 {
-                        Picker("팬", selection: $selectedFanID) {
-                            ForEach(fans) { Text(fanLabel($0)).tag($0.id) }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .fixedSize()
+            if let fan {
+                if let custom, case .sensorCurve(let curve) = custom.mode(forFan: fan.id) {
+                    CurveEditor(viewModel: viewModel, fan: fan, source: curve) {
+                        viewModel.saveCurve($0, forFan: fan.id)
                     }
-
-                    Toggle("모든 팬 동기화", isOn: Binding(
-                        get: { sync },
-                        set: { viewModel.setSyncAllFans($0) }
-                    ))
-                    .toggleStyle(.switch)
-                    .fixedSize()
-                }
-                .frame(minHeight: 34)
-
-                if let fan {
-                    let mode = viewModel.presetMode(forFan: fan.id)
-                    if case .sensorCurve(let curve) = mode {
-                        CurveEditor(
-                            viewModel: viewModel,
-                            fan: fan,
-                            source: curve,
-                            isBuiltInPreset: viewModel.activePreset?.isBuiltIn ?? false,
-                            commit: { viewModel.setMode(.sensorCurve($0), forFan: fan.id) }
-                        )
-                        .id(sync ? -1 : fan.id)
-                    } else {
-                        NotCurveState(kind: ModeKind(mode)) {
-                            viewModel.setMode(viewModel.mode(.curve, startingFrom: fan), forFan: fan.id)
-                        }
-                    }
+                    .id(sync ? -1 : fan.id)
                 } else {
-                    ContentUnavailableView("감지된 팬이 없습니다", systemImage: "fan")
-                        .frame(maxWidth: .infinity, minHeight: 300)
+                    Section("팬 커브") {
+                        Button("사용자 커브 만들기") {
+                            viewModel.saveCurve(FanControlViewModel.fallbackCurve, forFan: fan.id)
+                        }
+                    }
+                }
+            } else {
+                ContentUnavailableView("감지된 팬이 없습니다", systemImage: "fan")
+            }
+        }
+        .formStyle(.grouped)
+        .toolbar {
+            if let custom, let fan {
+                if !sync, fans.count > 1 {
+                    ToolbarItem(placement: .primaryAction) {
+                        Picker("팬", selection: Binding(
+                            get: { fan.id }, set: { selectedFanID = $0 }
+                        )) {
+                            ForEach(fans) { Text($0.name.isEmpty ? "팬 \($0.id + 1)" : $0.name).tag($0.id) }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                    }
+                }
+                if custom.id != viewModel.activePresetID {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("사용자 설정 적용") { viewModel.selectPreset(custom.id) }
+                            .buttonStyle(.glassProminent)
+                    }
                 }
             }
-            .padding(24)
-            .frame(maxWidth: 1280, alignment: .leading)
-            .frame(maxWidth: .infinity)
         }
-        .onAppear {
-            if !viewModel.fans.contains(where: { $0.id == selectedFanID }), let first = viewModel.fans.first {
-                selectedFanID = first.id
-            }
-        }
-    }
-
-    private func fanLabel(_ fan: FanSnapshot) -> String {
-        fan.name.isEmpty ? "팬 \(fan.id + 1)" : fan.name
-    }
-}
-
-/// 커브 화면에서 바로 프리셋을 바꿔 보며 커브를 살펴볼 수 있게 한다.
-private struct CurvePresetMenu: View {
-    let viewModel: FanControlViewModel
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Text("프리셋").foregroundStyle(.secondary)
-            Picker("프리셋", selection: Binding(
-                get: { viewModel.activePresetID },
-                set: { viewModel.selectPreset($0) }
-            )) {
-                ForEach(viewModel.presets) { preset in
-                    Label(preset.name, systemImage: preset.symbolName).tag(preset.id)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .fixedSize()
-        }
-    }
-}
-
-private struct NotCurveState: View {
-    let kind: ModeKind
-    let enable: () -> Void
-
-    var body: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "chart.xyaxis.line")
-                .font(.system(size: 36))
-                .foregroundStyle(.secondary)
-            Text(kind == .auto ? "지금은 시스템 자동 제어 중입니다" : "지금은 고정 속도로 동작 중입니다")
-                .font(.title3.weight(.semibold))
-            Text("온도에 따라 팬 속도를 정하려면 커브 제어로 바꾸세요.")
-                .foregroundStyle(.secondary)
-            Button("커브로 제어하기", systemImage: "chart.xyaxis.line", action: enable)
-                .buttonStyle(.glassProminent)
-                .controlSize(.large)
-        }
-        .frame(maxWidth: .infinity, minHeight: 320)
-        .card()
     }
 }
 
@@ -126,18 +64,16 @@ private struct CurveEditor: View {
     let viewModel: FanControlViewModel
     let fan: FanSnapshot
     let source: FanCurve
-    let isBuiltInPreset: Bool
     let commit: (FanCurve) -> Void
 
     @State private var draft: FanCurve
     @State private var selectedPointID: UUID?
     @State private var isDragging = false
 
-    init(viewModel: FanControlViewModel, fan: FanSnapshot, source: FanCurve, isBuiltInPreset: Bool, commit: @escaping (FanCurve) -> Void) {
+    init(viewModel: FanControlViewModel, fan: FanSnapshot, source: FanCurve, commit: @escaping (FanCurve) -> Void) {
         self.viewModel = viewModel
         self.fan = fan
         self.source = source
-        self.isBuiltInPreset = isBuiltInPreset
         self.commit = commit
         var sorted = source
         sorted.points.sort { $0.temperatureC < $1.temperatureC }
@@ -149,24 +85,9 @@ private struct CurveEditor: View {
         let linked = viewModel.sensor(draft.sensorID)
         let live = livePoint(linkedTemp: linked?.value)
 
-        VStack(alignment: .leading, spacing: Metrics.sectionSpacing) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("팬 커브").font(.title3.weight(.semibold))
-                    Spacer()
-                    if let live {
-                        HStack(spacing: 6) {
-                            Circle().fill(Color.accentColor).frame(width: 8, height: 8)
-                            Text("현재")
-                                .foregroundStyle(.secondary)
-                            Text("\(viewModel.formatTemperature(live.temp))  \(Format.rpm(live.rpm)) RPM")
-                                .monospacedDigit()
-                                .fontWeight(.medium)
-                        }
-                        .accessibilityElement(children: .combine)
-                    }
-                }
-
+        let active = viewModel.activePresetID == viewModel.customPreset?.id
+        Section {
+            VStack(spacing: 10) {
                 CurveCanvas(
                     curve: $draft,
                     selectedID: $selectedPointID,
@@ -177,7 +98,7 @@ private struct CurveEditor: View {
                     livePoint: live,
                     onCommit: { commit(draft) }
                 )
-                .frame(height: 360)
+                .frame(height: 260)
 
                 HStack(spacing: 12) {
                     if let index = selectedIndex {
@@ -190,7 +111,7 @@ private struct CurveEditor: View {
                             .disabled(draft.points.count <= 2)
                             .help(draft.points.count <= 2 ? "커브에는 최소 2개의 지점이 필요합니다" : "선택한 지점 삭제")
                     } else {
-                        Text("빈 곳을 두 번 클릭하면 지점이 추가되고, 선택한 지점은 Delete 키로 지울 수 있습니다.")
+                        Text("그래프를 두 번 클릭해 지점을 추가하세요.")
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -199,14 +120,17 @@ private struct CurveEditor: View {
                 .font(.callout)
                 .frame(minHeight: 28)
             }
-            .card()
-
-            tuning(unit: unit)
-                .card()
-
-            if isBuiltInPreset {
-                Label("기본 프리셋을 고치면 사용자 설정에 저장됩니다.", systemImage: "info.circle")
-                    .foregroundStyle(.secondary)
+            .padding(.vertical, 6)
+        } header: {
+            HStack {
+                Text(viewModel.customPreset?.customDetail ?? "사용자 커브").lineLimit(1)
+                Spacer()
+                if let live {
+                    Text(active && fan.computedTargetRPM != nil ? "목표" : "미리보기")
+                        .foregroundStyle(.secondary)
+                    Text("\(viewModel.formatTemperature(live.temp))  \(Format.rpm(live.rpm)) RPM")
+                        .monospacedDigit()
+                }
             }
         }
         .onChange(of: source) { _, newValue in
@@ -215,97 +139,51 @@ private struct CurveEditor: View {
             sorted.points.sort { $0.temperatureC < $1.temperatureC }
             if sorted != draft { draft = sorted }
         }
-    }
 
-    // MARK: 조정
-
-    /// 왼쪽 이름 열은 고정 폭, 오른쪽 끝에는 각 줄의 값이나 스위치가 같은 선에 놓인다.
-    private func tuning(unit: TemperatureUnit) -> some View {
-        Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 20) {
-            GridRow(alignment: .center) {
-                tuningLabel("연결 센서")
-                HStack(spacing: 12) {
-                    Picker("연결 센서", selection: Binding(
-                        get: { draft.sensorID },
-                        set: { draft.sensorID = $0; commit(draft) }
-                    )) {
-                        if viewModel.sensor(draft.sensorID) == nil {
-                            Text("알 수 없는 센서").tag(draft.sensorID)
-                        }
-                        ForEach(SensorCategory.allCases) { category in
-                            let items = viewModel.temperatureSensors.filter { $0.category == category }
-                            if !items.isEmpty {
-                                Section(category.localizedTitle) {
-                                    ForEach(items) { Text($0.displayName).tag($0.id) }
-                                }
-                            }
+        Section("커브 설정") {
+            if viewModel.fans.count > 1 {
+                Toggle("모든 팬 동기화", isOn: Binding(
+                    get: { viewModel.customPreset?.syncAllFans ?? true },
+                    set: { viewModel.setSyncAllFans($0, reference: fan.id) }
+                ))
+            }
+            Picker("연결 센서", selection: Binding(
+                get: { draft.sensorID },
+                set: { draft.sensorID = $0; commit(draft) }
+            )) {
+                if viewModel.sensor(draft.sensorID) == nil {
+                    Text("알 수 없는 센서").tag(draft.sensorID)
+                }
+                ForEach(SensorCategory.allCases) { category in
+                    let items = viewModel.temperatureSensors.filter { $0.category == category }
+                    if !items.isEmpty {
+                        Section(category.localizedTitle) {
+                            ForEach(items) { Text($0.displayName).tag($0.id) }
                         }
                     }
-                    .labelsHidden()
-                    .fixedSize()
-                    Spacer(minLength: 12)
-                    Text(viewModel.formatTemperature(viewModel.sensor(draft.sensorID)?.value))
-                        .monospacedDigit()
-                        .fontWeight(.medium)
-                        .accessibilityLabel("현재 온도")
                 }
             }
-            GridRow(alignment: .firstTextBaseline) {
-                tuningLabel("감속 여유 온도")
-                CommittingSlider(
-                    value: draft.hysteresisC,
-                    range: 0.5...10.0,
-                    step: 0.5,
-                    commit: { draft.hysteresisC = $0; commit(draft) },
-                    accessibilityTitle: "감속 여유 온도"
-                ) { value in
-                    sliderHeader(hint: "온도가 이만큼 내려가야 속도를 낮춥니다", value: deltaString(value, unit: unit))
-                }
+            CommittingSlider(
+                value: draft.hysteresisC, range: 0.5...10, step: 0.5,
+                commit: { draft.hysteresisC = $0; commit(draft) },
+                accessibilityTitle: "감속 여유 온도"
+            ) { value in
+                LabeledContent("감속 여유 온도", value: deltaString(value, unit: unit))
             }
-            GridRow(alignment: .firstTextBaseline) {
-                tuningLabel("속도 변화 한도")
-                CommittingSlider(
-                    value: Double(draft.maxRampRPMPerSecond),
-                    range: 100...3000,
-                    step: 50,
-                    commit: { draft.maxRampRPMPerSecond = Int($0); commit(draft) },
-                    accessibilityTitle: "속도 변화 한도"
-                ) { value in
-                    sliderHeader(hint: "값이 낮을수록 속도가 부드럽게 바뀝니다", value: "\(Format.rpm(value)) RPM/초")
-                }
+            .help("온도가 이만큼 내려가야 속도를 낮춥니다.")
+            CommittingSlider(
+                value: Double(draft.maxRampRPMPerSecond), range: 100...3000, step: 50,
+                commit: { draft.maxRampRPMPerSecond = Int($0); commit(draft) },
+                accessibilityTitle: "속도 변화 한도"
+            ) { value in
+                LabeledContent("속도 변화 한도", value: "\(Format.rpm(value)) RPM/초")
             }
-            GridRow(alignment: .center) {
-                tuningLabel("저온 정지")
-                HStack(spacing: 12) {
-                    Text("첫 지점 미만에서 0 RPM 정지 허용")
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 12)
-                    Toggle("저온 정지", isOn: Binding(
-                        get: { draft.allowZeroRPMBelowFirstPoint },
-                        set: { draft.allowZeroRPMBelowFirstPoint = $0; commit(draft) }
-                    ))
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-                    .accessibilityHint("첫 지점 미만에서 0 RPM 정지 허용")
-                }
-            }
-        }
-    }
-
-    private func tuningLabel(_ title: String) -> some View {
-        Text(title)
-            .fontWeight(.medium)
-            .frame(width: 112, alignment: .leading)
-    }
-
-    private func sliderHeader(hint: String, value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(hint)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 12)
-            Text(value).monospacedDigit().fontWeight(.medium)
+            .help("값이 낮을수록 속도가 부드럽게 바뀝니다.")
+            Toggle("첫 지점 온도 미만에서 팬 정지 허용", isOn: Binding(
+                get: { draft.allowZeroRPMBelowFirstPoint },
+                set: { draft.allowZeroRPMBelowFirstPoint = $0; commit(draft) }
+            ))
+            .help("CPU나 GPU가 뜨거우면 커브보다 높은 속도로 작동할 수 있습니다.")
         }
     }
 
@@ -355,7 +233,7 @@ private struct CurveEditor: View {
     /// 현재 동작점. 커브가 실제로 적용 중이면 서비스가 계산한 목표값을, 아니면 커브를 보간한 값을 쓴다.
     private func livePoint(linkedTemp: Double?) -> (temp: Double, rpm: Double)? {
         guard let linkedTemp else { return nil }
-        if case .sensorCurve = fan.appliedMode, let computed = fan.computedTargetRPM {
+        if viewModel.activePresetID == viewModel.customPreset?.id, case .sensorCurve = fan.appliedMode, let computed = fan.computedTargetRPM {
             return (linkedTemp, computed)
         }
         return (linkedTemp, CurveMath.interpolate(draft, at: linkedTemp))

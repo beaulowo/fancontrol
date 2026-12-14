@@ -276,6 +276,13 @@ public final class PreviewMockService: FanControlServiceProtocol {
             case .constant(let rpm):
                 let clamped = Double(max(0, min(7826, rpm)))
                 return (clamped, clamped)
+            case .adaptive(let profile):
+                let rpm: Double = switch profile {
+                case .silent: 2500
+                case .balanced: 3000
+                case .performance: 3700
+                }
+                return (rpm, rpm)
             case .sensorCurve(let curve):
                 let temp = currentSnapshot.sensors.first(where: { $0.id == curve.sensorID })?.value ?? 54.0
                 let sorted = curve.points.sorted { $0.temperatureC < $1.temperatureC }

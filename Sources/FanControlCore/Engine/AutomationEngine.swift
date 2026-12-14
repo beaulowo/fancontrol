@@ -52,22 +52,6 @@ struct PresetArbiter {
     }
 }
 
-struct EmergencyController {
-    private(set) var active = false
-    mutating func update(peak: Double?, safety: SafetyConfig) -> Bool {
-        if !safety.emergencyOverrideEnabled {
-            active = false
-        } else if let peak {
-            if peak >= safety.emergencyThresholdC {
-                active = true
-            } else if peak <= safety.emergencyThresholdC - safety.emergencyRecoveryDeltaC {
-                active = false
-            }
-        }
-        return active
-    }
-}
-
 public struct WatchdogController: Sendable {
     private var manual = Set<Int>()
     private var lastHeartbeat: Double?
