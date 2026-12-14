@@ -299,12 +299,26 @@ private struct PresetPicker: View {
 
 // MARK: - 앱 규칙
 
+@MainActor
+private func appIcon(for bundleID: String) -> Image? {
+    let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+    let icon = running.first(where: { $0.activationPolicy == .regular })?.icon
+        ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID).map {
+            NSWorkspace.shared.icon(forFile: $0.path)
+        }
+    guard let image = icon?.copy() as? NSImage else { return nil }
+    image.size = NSSize(width: 16, height: 16)
+    return Image(nsImage: image).renderingMode(.original)
+}
+
 private struct AppRuleRow: View {
     let viewModel: FanControlViewModel
     let rule: AppPresetRule
 
     var body: some View {
         HStack(spacing: 12) {
+            appIcon(for: rule.bundleIdentifier)?
+                .accessibilityHidden(true)
             Text(rule.appName)
                 .foregroundStyle(rule.isEnabled ? .primary : .secondary)
                 .help(rule.bundleIdentifier)
@@ -366,8 +380,14 @@ private struct AddAppRuleMenu: View {
             } else {
                 Section("실행 중인 앱") {
                     ForEach(apps) { app in
-                        Button(app.name) {
+                        Button {
                             AppRuleFactory.add(viewModel, bundleID: app.bundleIdentifier, name: app.name)
+                        } label: {
+                            Label {
+                                Text(app.name)
+                            } icon: {
+                                appIcon(for: app.bundleIdentifier)
+                            }
                         }
                     }
                 }
