@@ -85,7 +85,7 @@ targets:
         CFBundleVersion: "1"
         LSApplicationCategoryType: public.app-category.utilities
         LSMinimumSystemVersion: "26.0"
-        NSHumanReadableCopyright: Personal Fork
+        NSHumanReadableCopyright: Copyright © 2026 Hyeongdae Yang
         NSPrincipalClass: NSApplication
     dependencies:
       - target: FanControlContracts
